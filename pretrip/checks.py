@@ -28,7 +28,7 @@ def check_leg(leg, cfg):
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
             rep["errors"].append(f"NOTAMs unavailable: {e}")
     else:
-        rep["errors"].append("NOTAMs not configured (set NOTAM_PROVIDER in .env)")
+        rep["errors"].append("NOTAMs not configured (set NOTAM_PROVIDER)")
 
     try:
         events = atc.fetch()

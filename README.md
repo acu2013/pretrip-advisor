@@ -36,6 +36,71 @@ Open <http://localhost:8080>. Logs: `docker compose logs -f`.
 After editing `config.yaml`, run `docker compose restart`.
 After pulling new code, run `docker compose up -d --build`.
 
+## Run it on Unraid
+
+The repo is private, so the image is **built on the Unraid server** and not
+pulled from a registry. Publishing it to GitHub Container Registry would also
+work, but then Unraid needs a registry login (or the image must be public),
+and building locally avoids both.
+
+Everything lives under `/mnt/user/appdata/pretrip-advisor/`:
+
+```
+/mnt/user/appdata/pretrip-advisor/
+  src/           the code (this repo)
+  config.yaml    your settings (copied from src/, then edited)
+  data/          created automatically
+```
+
+Secrets (feed URL, ntfy topic, FAA keys) are entered in the Unraid container
+form as masked variables, so no `.env` file is needed on Unraid.
+
+**1. Get the code onto the server.** Either:
+- On GitHub, click **Code > Download ZIP**, unzip it, and copy the folder to
+  the `appdata` share as `pretrip-advisor/src` (over the network share), or
+- In the Unraid terminal (top-right `>_` icon), clone with a GitHub personal
+  access token that has read access to this repo:
+  ```sh
+  mkdir -p /mnt/user/appdata/pretrip-advisor
+  git clone https://github.com/acu2013/pretrip-advisor.git /mnt/user/appdata/pretrip-advisor/src
+  ```
+  (use your GitHub username and the token as the password when asked).
+
+**2. Build the image and set up config** in the Unraid terminal:
+```sh
+cd /mnt/user/appdata/pretrip-advisor
+docker build -t pretrip-advisor:latest src
+cp src/config.yaml config.yaml
+mkdir -p data
+cp src/unraid/pretrip-advisor.xml /boot/config/plugins/dockerMan/templates-user/my-pretrip-advisor.xml
+```
+Copy `config.yaml` **before** the first start. If the file is missing, Docker
+creates a folder with that name instead and the app won't start.
+
+**3. Add the container.** In the **Docker** tab, click **Add Container**,
+then choose **pretrip-advisor** from the **Template** list. Fill in:
+- **Schedule feed URL**: your iCal link
+- **ntfy topic**: your topic name
+- **NOTAM provider**: leave `none` until you have FAA credentials
+- Port `8080` (change the host side if 8080 is taken)
+- **Time zone** (under "Show more settings"): only affects log times
+
+Click **Apply**. Turn on **Autostart** for the container on the Docker tab so
+it comes back after a reboot (the template also sets
+`--restart unless-stopped`). Open the page from the container's **WebUI**
+menu, or at `http://<server-ip>:8080`.
+
+**Changing settings:** edit `/mnt/user/appdata/pretrip-advisor/config.yaml`
+(over the share or in the terminal), then restart the container from the
+Docker tab.
+
+**Updating the code:** get the new code into `src` (download again, or
+`git -C /mnt/user/appdata/pretrip-advisor/src pull`), run
+`docker build -t pretrip-advisor:latest /mnt/user/appdata/pretrip-advisor/src`,
+then on the Docker tab click the container > **Edit** > **Apply** so it is
+recreated from the new image. Unraid will show the update status as "not
+available" because the image is local; that is expected.
+
 ## Settings
 
 **All tuning lives in [`config.yaml`](config.yaml)**: alternate-required

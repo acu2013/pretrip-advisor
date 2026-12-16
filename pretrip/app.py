@@ -29,7 +29,7 @@ def cfg():
 def refresh_schedule(c):
     url = os.environ.get("FEED_URL")
     if not url:
-        raise RuntimeError("FEED_URL not set in .env")
+        raise RuntimeError("FEED_URL not set (.env file, or the Unraid container settings)")
     legs = schedule.parse_ical(schedule.fetch(url), c["schedule"]["deadhead_prefixes"])
     with lock:
         state.update(legs=legs, refreshed=datetime.now(timezone.utc), error=None)

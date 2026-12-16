@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>pretrip-advisor</Name>
+  <!-- Local image built on the Unraid server (see README, "Run it on Unraid"). Not pulled from any registry. -->
+  <Repository>pretrip-advisor:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project>https://github.com/acu2013/pretrip-advisor</Project>
+  <Overview>Pre-trip advisor: reads a crew schedule iCal feed and checks destination TAF/METAR against alternate-required thresholds, destination NOTAMs and FAA ATC delays for each leg, with ntfy alerts before departure. PLANNING AID ONLY: does not replace dispatch, official weather or NOTAM sources.</Overview>
+  <Category>Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Build the image first: docker build -t pretrip-advisor:latest /mnt/user/appdata/pretrip-advisor/src . Copy config.yaml to /mnt/user/appdata/pretrip-advisor/config.yaml before starting.</Requires>
+  <Config Name="Web UI port" Target="8080" Default="8080" Mode="tcp" Description="Status page port on the server." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Config file" Target="/app/config.yaml" Default="/mnt/user/appdata/pretrip-advisor/config.yaml" Mode="ro" Description="Thresholds, buffers, NOTAM filters, alert timing. Must be an existing FILE, copied from the repo, before first start." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pretrip-advisor/config.yaml</Config>
+  <Config Name="Data folder" Target="/data" Default="/mnt/user/appdata/pretrip-advisor/data" Mode="rw" Description="Remembers which legs were already alerted." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pretrip-advisor/data</Config>
+  <Config Name="Schedule feed URL" Target="FEED_URL" Default="" Mode="" Description="Your crew schedule iCal link (webcal:// or https://). Treat it like a password." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="ntfy topic" Target="NTFY_TOPIC" Default="" Mode="" Description="Long random topic name you subscribed to in the ntfy app." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="ntfy token" Target="NTFY_TOKEN" Default="" Mode="" Description="Optional, only for a protected ntfy topic or your own ntfy server." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="NOTAM provider" Target="NOTAM_PROVIDER" Default="none|nms|legacy" Mode="" Description="none until you have FAA API credentials. nms = FAA NOTAM Management Service API, legacy = old FAA NOTAM API." Type="Variable" Display="always" Required="true" Mask="false">none</Config>
+  <Config Name="FAA client id" Target="FAA_CLIENT_ID" Default="" Mode="" Description="FAA NOTAM API client id." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="FAA client secret" Target="FAA_CLIENT_SECRET" Default="" Mode="" Description="FAA NOTAM API client secret." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Time zone" Target="TZ" Default="America/Chicago" Mode="" Description="Time zone for log timestamps. Leg times always use each airport's own zone." Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+  <Config Name="Telegram bot token" Target="TELEGRAM_BOT_TOKEN" Default="" Mode="" Description="Only if channel: telegram in config.yaml." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Telegram chat id" Target="TELEGRAM_CHAT_ID" Default="" Mode="" Description="Only if channel: telegram in config.yaml." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>
