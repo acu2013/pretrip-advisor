@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timezone
 
-from . import airports, atc, notams, weather
+from . import airports, atc, notams, rules, weather
 
 log = logging.getLogger(__name__)
 
@@ -24,9 +24,11 @@ def check_leg(leg, cfg):
         log.warning("weather check failed for %s: %s", dest_icao, e)
         rep["errors"].append(f"Weather unavailable: {e}")
 
+    raw_notams = None
     if notams.provider() != "none":
         try:
             raw = [notams.normalize(n) for n in notams.fetch(dest_icao)]
+            raw_notams = raw
             rep["notams"] = notams.classify(raw, leg.arr, cfg["notams"])
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
@@ -43,6 +45,11 @@ def check_leg(leg, cfg):
         log.warning("NAS status check failed: %s", e)
         rep["errors"].append(f"ATC status unavailable: {e}")
 
+    try:
+        rules.apply(rep, leg, cfg["weather"], cfg.get("approaches") or {}, raw_notams, cfg["notams"])
+    except Exception as e:
+        log.warning("ops rules failed for %s: %s", leg.dest, e)
+        rep["errors"].append(f"Ops-spec rules (thunderstorms / Exemption 10332) failed: {e}")
     rep["wx"], rep["wx_note"] = headline(rep, leg, cfg["weather"])
     if rep["wx"] and rep["wx"]["status"] != weather.OK:
         rep["flags"].append(f"{leg.dest} {rep['wx']['status']} ({rep['wx']['source']})")
@@ -64,6 +71,15 @@ def headline(rep, leg, cfg, now=None):
     if not w:
         return None, None
     best = {"status": w["status"], "source": "TAF for ETA window"}
+    if w.get("exemption"):
+        best["source"] = w["exemption"]["label"]
+    if w.get("exemption") and m:
+        m = dict(m)
+        if m.get("ts"):
+            m["status"] = weather.ALT
+        elif (m.get("ceiling") is None or m["ceiling"] >= w["exemption"]["ceiling_ft"]) and \
+                (m.get("vis") is not None and m["vis"] >= w["exemption"]["visibility_sm"]):
+            m["status"] = weather.OK  # current conditions meet the exemption values
     if not m or weather.RANK[m["status"]] <= weather.RANK[w["status"]]:
         return best, None
     now = now or datetime.now(timezone.utc)
@@ -83,6 +99,13 @@ def alert_text(rep):
         lines += [f"  TAF: {r}" for r in w["reasons"]]
         if rep["wx_note"]:
             lines.append(f"  {rep['wx_note']}")
+        for label, tests in (w.get("exemption_tests") or {}).items():
+            fails = [t for res, t in tests if res != "PASS"]
+            if w.get("exemption") and w["exemption"]["label"].endswith(label):
+                lines.append(f"  Exemption 10332 {label} applies" +
+                             (f" ({'; '.join(fails)})" if fails else ""))
+                break
+            lines.append(f"  Exemption 10332 {label} no: {'; '.join(fails)}")
     if rep["metar"]:
         mc = rep["metar_check"]
         lines.append(f"  Now (METAR): {mc['status'] + ' ' + ', '.join(mc['reasons']) if mc else ''}")

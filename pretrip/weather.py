@@ -1,13 +1,18 @@
 """Destination weather from aviationweather.gov, checked against the
 alternate-required thresholds in config.yaml."""
+import re
 from datetime import datetime, timedelta, timezone
 
 from . import http
 
 API = "https://aviationweather.gov/api/data"
 
+# TS, TSRA, +TSRA, VCTS, TSB15 ... but not TSNO (sensor not available).
+TS_PATTERN = r"(?<![A-Z])[+-]?(?:VC)?TS(?!NO)"
+
 OK, NEAR, ALT, UNKNOWN = "OK", "NEAR MINIMUMS", "ALTERNATE REQUIRED", "NO FORECAST"
-RANK = {OK: 0, UNKNOWN: 1, NEAR: 2, ALT: 3}
+EXEMPT = "NO ALTERNATE (EXEMPTION 10332)"
+RANK = {OK: 0, EXEMPT: 1, UNKNOWN: 1, NEAR: 2, ALT: 3}
 
 
 def fetch_taf(icao):
@@ -76,16 +81,34 @@ def _classify(ceil, vis, cfg):
     return status, why
 
 
+def thunderstorms(text, cfg):
+    """Thunderstorm codes (TS, TSRA, VCTS, +TSRA...) found in a piece of text."""
+    ts = cfg.get("thunderstorms") or {}
+    if not text or not ts.get("require_alternate", True):
+        return []
+    return [m.group(0) for m in re.finditer(ts.get("pattern", TS_PATTERN), str(text).upper())]
+
+
+def _label(g, change):
+    label = change or "BASE"
+    if g.get("probability"):
+        label = f"PROB{g['probability']}" + (" TEMPO" if change == "TEMPO" else "")
+    return label
+
+
 def evaluate_taf(taf, eta, cfg):
     """Check every TAF group that overlaps the ETA window.
 
-    Returns dict(status, reasons=[...], window=(start, end)).
+    Returns dict(status, reasons, window, beyond_taf, min_ceiling, min_vis, ts).
     Main groups (initial, FM, BECMG) carry their values forward; TEMPO and
-    PROB groups are treated per the `tempo` / `prob` settings.
+    PROB groups are treated per the `tempo` / `prob` settings. min_ceiling /
+    min_vis are the lowest values in the window (used by Exemption 10332);
+    ts lists thunderstorms forecast in the window or in TAF remarks.
     """
     start = eta - timedelta(minutes=cfg["window_before_eta_minutes"])
     end = eta + timedelta(minutes=cfg["window_after_eta_minutes"])
-    result = {"status": OK, "reasons": [], "window": (start, end), "beyond_taf": False}
+    result = {"status": OK, "reasons": [], "window": (start, end), "beyond_taf": False,
+              "min_ceiling": None, "min_vis": None, "ts": []}
     if not taf:
         result["status"] = UNKNOWN
         result["reasons"].append("No TAF for this airport")
@@ -102,6 +125,7 @@ def evaluate_taf(taf, eta, cfg):
 
     covers = {c.upper() for c in cfg["ceiling_covers"]}
     carried_vis, carried_ceil = None, None
+    ceils, viss = [], []
     for g in taf.get("fcsts") or []:
         change = (g.get("fcstChange") or "").upper()
         g_from, g_to = _ts(g["timeFrom"]), _ts(g["timeTo"])
@@ -116,12 +140,9 @@ def evaluate_taf(taf, eta, cfg):
             carried_vis, carried_ceil = vis, ceil
         if g_to <= start or g_from >= end:
             continue
-        status, why = _classify(ceil, vis, cfg)
-        if status == OK:
-            continue
-        label = change or "BASE"
-        if g.get("probability"):
-            label = f"PROB{g['probability']}" + (" TEMPO" if change == "TEMPO" else "")
+        label = _label(g, change)
+        for code in thunderstorms(g.get("wxString"), cfg):
+            result["ts"].append(f"{label} {g_from:%d%H%MZ}-{g_to:%d%H%MZ}: {code}")
         mode = None
         if change == "TEMPO" and not g.get("probability"):
             mode = cfg.get("tempo", "count")
@@ -129,11 +150,26 @@ def evaluate_taf(taf, eta, cfg):
             mode = cfg.get("prob", "count")
         if mode == "ignore":
             continue
+        if ceil is not None:
+            ceils.append(ceil)
+        if vis is not None:
+            viss.append(vis)
+        status, why = _classify(ceil, vis, cfg)
+        if status == OK:
+            continue
         if mode == "near" and status == ALT:
             status = NEAR
         result["reasons"].append(
             f"{label} {g_from:%d%H%MZ}-{g_to:%d%H%MZ}: {', '.join(why)} ({status.lower()})")
         result["status"] = max(result["status"], status, key=RANK.get)
+    result["min_ceiling"] = min(ceils) if ceils else None
+    result["min_vis"] = min(viss) if viss else None
+    rmk = " ".join(str(x) for x in (taf.get("remarks"),) if x)
+    raw = taf.get("rawTAF") or ""
+    if " RMK " in raw:
+        rmk += " " + raw.split(" RMK ", 1)[1]
+    for code in thunderstorms(rmk, cfg):
+        result["ts"].append(f"TAF remarks: {code}")
     return result
 
 
@@ -142,8 +178,14 @@ def evaluate_metar(m, cfg):
     if not m:
         return None
     covers = {c.upper() for c in cfg["ceiling_covers"]}
-    status, why = _classify(ceiling_ft(m, covers), parse_visib(m.get("visib")), cfg)
-    return {"status": status, "reasons": why}
+    ceil, vis = ceiling_ft(m, covers), parse_visib(m.get("visib"))
+    status, why = _classify(ceil, vis, cfg)
+    ts = (cfg.get("thunderstorms") or {}).get("check_metar", True) and \
+        thunderstorms(m.get("rawOb"), cfg)
+    if ts:
+        status = ALT
+        why.append("thunderstorms " + " ".join(ts))
+    return {"status": status, "reasons": why, "ceiling": ceil, "vis": vis, "ts": ts or []}
 
 
 def metar_summary(m):

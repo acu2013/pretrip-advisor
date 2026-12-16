@@ -38,6 +38,36 @@ weather:
   # METAR is shown as a note only.
   metar_in_headline_within_minutes: 180
 
+  # Ops spec: thunderstorms forecast or reported = alternate required.
+  # Checked in TAF groups overlapping the ETA window (TEMPO and PROB too),
+  # TAF remarks, and the current METAR including its remarks.
+  thunderstorms:
+    require_alternate: true
+    check_metar: true
+    # Matches TS, TSRA, +TSRA, VCTS, TSB15 etc. but not TSNO (sensor out).
+    pattern: '(?<![A-Z])[+-]?(?:VC)?TS(?!NO)'
+
+  # Exemption 10332: no alternate needed when, in the ETA window, ceiling
+  # and visibility meet these values, there are no thunderstorms, and the
+  # destination has an operational approach of that kind (see `approaches`
+  # below) from departure through the ETA window. Only checked when the
+  # 1-2-3 rule says alternate required.
+  exemption_10332:
+    enabled: true
+    # If NOTAMs aren't being checked, the approach can't be confirmed
+    # operational. true = don't apply the exemption; false = apply it with
+    # a warning.
+    require_notam_check: true
+    cat1:
+      ceiling_ft: 1000
+      visibility_sm: 3.0
+      max_da_ft: 200        # approach minimums must be this or lower...
+      max_rvr_ft: 2400      # ...with RVR this or lower
+      max_vis_sm: 0.5       # (or visibility this or lower if no RVR)
+    cat2_3:
+      ceiling_ft: 1000
+      visibility_sm: 2.0
+
 notams:
   # Only NOTAMs active within this window around ETA are shown.
   window_before_eta_minutes: 60
@@ -77,5 +107,18 @@ alerts:
   # is flagged (alternate required, near mins, NOTAM hit, ATC delay).
   send: always
   include_deadheads: false
+
+# Approaches used for Exemption 10332, per destination (3-letter code).
+# Fill these in from your charts for the airports you fly. An airport not
+# listed here is treated as having no approach data, and the exemption is
+# not applied there.
+#   type:   "CAT I" or "CAT II/III"
+#   runway: lets the app match ILS outage / runway closure NOTAMs
+#   da_ft and rvr_ft (or vis_sm): CAT I minimums
+# Example layout only (NOT real data, check your charts):
+#   BOS:
+#     - {name: "ILS RWY 4R", runway: "4R", type: "CAT I", da_ft: 200, rvr_ft: 1800}
+#     - {name: "ILS RWY 4R (CAT II/III)", runway: "4R", type: "CAT II/III"}
+approaches: {}
 
 cache_minutes: 10              # reuse weather/NOTAM/ATC answers this long

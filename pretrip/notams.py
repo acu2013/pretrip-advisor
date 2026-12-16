@@ -105,11 +105,11 @@ def normalize(raw):
     }
 
 
-def classify(notams, eta, cfg):
-    """Keep NOTAMs that match a category and are active around ETA.
-    Returns a list of dicts: number, text, categories."""
-    start = eta - timedelta(minutes=cfg["window_before_eta_minutes"])
-    end = eta + timedelta(minutes=cfg["window_after_eta_minutes"])
+def classify(notams, eta, cfg, start=None, end=None):
+    """Keep NOTAMs that match a category and are active around ETA (or
+    between start and end when given). Returns dicts: number, text, categories."""
+    start = start or eta - timedelta(minutes=cfg["window_before_eta_minutes"])
+    end = end or eta + timedelta(minutes=cfg["window_after_eta_minutes"])
     patterns = {name: [re.compile(p) for p in pats]
                 for name, pats in cfg["categories"].items()}
     hits = []

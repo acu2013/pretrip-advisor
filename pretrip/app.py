@@ -85,7 +85,7 @@ body{font-family:system-ui,sans-serif;margin:1rem;max-width:960px;color:#222}
 .leg{border:1px solid #ccc;border-radius:8px;padding:.75rem;margin:.75rem 0}
 .dh{opacity:.6}
 .badge{display:inline-block;padding:.1rem .5rem;border-radius:4px;font-weight:600;font-size:.85rem}
-.OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}
+.OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}.EXM{background:#cfe3fa}.PASS{color:#1a6b1a}.FAIL{color:#a40000}.WARN{color:#8a6d00}
 pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
 </style></head><body>
@@ -119,14 +119,17 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
 {% if r %}
   {% set w = r.weather %}
   <div>WX {{ l.dest }}:
-  {% if r.wx %}<span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT'}.get(r.wx.status,'UNK') }}">{{ r.wx.status }}</span>
+  {% if r.wx %}<span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT','NO ALTERNATE (EXEMPTION 10332)':'EXM'}.get(r.wx.status,'UNK') }}">{{ r.wx.status }}</span>
   <span class="note">from {{ r.wx.source }}</span>{% endif %}
   {% if w %}<div class="note">TAF for ETA window ({{ w.window[0].strftime('%H%MZ') }}-{{ w.window[1].strftime('%H%MZ') }}): {{ w.status }}</div>
   {% for x in w.reasons %}<div class="note">&nbsp; {{ x }}</div>{% endfor %}{% endif %}
-  {% if r.wx_note %}<div class="warn">{{ r.wx_note }}</div>{% endif %}</div>
+  {% if r.wx_note %}<div class="warn">{{ r.wx_note }}</div>{% endif %}
+  {% if w and w.exemption_tests %}{% for label, tests in w.exemption_tests.items() %}
+  <div class="note">Exemption 10332 {{ label }}: {{ 'applies' if w.exemption and w.exemption.label.endswith(label) else 'does not apply' }}
+  {% for res, t in tests %}<div class="{{ res }}">&nbsp; {{ res }} {{ t }}</div>{% endfor %}</div>{% endfor %}{% endif %}</div>
   {% if r.metar %}{% set mc = r.metar_check %}
   <div class="note">Current conditions (METAR now, not a forecast for your ETA){% if mc %}:
-  <span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT'}.get(mc.status,'UNK') }}">{{ mc.status }}</span>
+  <span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT','NO ALTERNATE (EXEMPTION 10332)':'EXM'}.get(mc.status,'UNK') }}">{{ mc.status }}</span>
   {{ mc.reasons|join(', ') }}{% endif %}</div><pre>{{ r.metar }}</pre>{% endif %}
   {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
   <pre>{{ r.taf_raw }}</pre>{% endif %}

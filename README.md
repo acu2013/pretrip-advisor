@@ -174,6 +174,40 @@ requested from the FAA (see faa.gov/about/initiatives/notam). Both are
 supported; set `NOTAM_PROVIDER` to the one you have credentials for. Until
 then NOTAMs show as "not configured" and everything else still works.
 
+## Ops-spec rules
+
+On top of the 1-2-3 check (all values in `config.yaml` under `weather`):
+
+- **Thunderstorms** (TS, TSRA, VCTS, +TSRA...) in any TAF group overlapping
+  the ETA window (TEMPO and PROB included), in TAF remarks, or in the current
+  METAR including its remarks make an alternate required. `TSNO` (sensor not
+  available) is not counted.
+- **Exemption 10332** is checked whenever the 1-2-3 rule says alternate
+  required. CAT I: lowest ceiling in the window at least 1000 ft, lowest
+  visibility at least 3 SM, no thunderstorms, and an operational CAT I
+  approach with minimums of 200 ft and RVR 2400 (or 1/2 SM) or lower. CAT
+  II/III: same, but visibility at least 2 SM and an operational CAT II/III
+  approach. The page lists every test with PASS or FAIL.
+- The approach must not be knocked out by an ILS/glideslope or runway
+  closure NOTAM from departure through the ETA window. If an ILS NOTAM
+  can't be tied to a runway, the approach is not relied on and the page says
+  so. If NOTAMs aren't being checked, the exemption isn't applied
+  (`require_notam_check`).
+
+### Approach data
+
+The exemption needs to know each destination's CAT I and CAT II/III
+approaches. **You fill these in** under `approaches:` in `config.yaml`, for
+the airports you fly (layout example in the file). Airports not listed are
+treated as having no approach data and the exemption is not applied there.
+
+Why not automatic: the FAA's free coded procedure data (CIFP) describes the
+approach paths but not landing minimums, and the d-TPP download is the chart
+PDFs plus an index of chart names. Minimums are only printed on the charts,
+and your company charts can differ from FAA charts anyway. The chart index
+could later be used to list which ILS and CAT II/III approaches exist at an
+airport, but the minimums would still come from you.
+
 ## Test flights
 
 Open **Add a test flight** on the page to add a flight by hand (flight
