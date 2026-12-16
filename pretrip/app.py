@@ -127,6 +127,13 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
   {% if w and w.exemption_tests %}{% for label, tests in w.exemption_tests.items() %}
   <div class="note">Exemption 10332 {{ label }}: {{ 'applies' if w.exemption and w.exemption.label.endswith(label) else 'does not apply' }}
   {% for res, t in tests %}<div class="{{ res }}">&nbsp; {{ res }} {{ t }}</div>{% endfor %}</div>{% endfor %}{% endif %}</div>
+  {% set t = r.takeoff %}{% if t %}
+  <div>Takeoff alternate {{ l.origin }}:
+  <span class="badge {{ {'NOT REQUIRED':'OK','NEAR MINIMUMS':'NEAR','TAKEOFF ALTERNATE REQUIRED':'ALT'}.get(t.status,'UNK') }}">{{ t.status }}</span>
+  <span class="note">return minimums: {{ t.minimums }}</span>
+  {% for x in t.reasons %}<div class="note">&nbsp; {{ x }}</div>{% endfor %}
+  {% for x in t.notes %}<div class="WARN">&nbsp; {{ x }}</div>{% endfor %}
+  {% if t.metar %}<pre>{{ t.metar }}</pre>{% endif %}</div>{% endif %}
   {% if r.metar %}{% set mc = r.metar_check %}
   <div class="note">Current conditions (METAR now, not a forecast for your ETA){% if mc %}:
   <span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT','NO ALTERNATE (EXEMPTION 10332)':'EXM'}.get(mc.status,'UNK') }}">{{ mc.status }}</span>
@@ -160,7 +167,7 @@ def index():
                 rep = checks.check_leg(leg, c)
             except Exception as e:
                 log.error("check failed for %s:\n%s", leg.key, traceback.format_exc())
-                rep = {"weather": None, "wx": None, "wx_note": None, "metar_check": None, "metar": None, "taf_raw": None, "notams": None,
+                rep = {"weather": None, "wx": None, "wx_note": None, "metar_check": None, "metar": None, "takeoff": None, "taf_raw": None, "notams": None,
                        "atc": {}, "errors": [f"Check failed: {type(e).__name__}: {e}"]}
         items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None

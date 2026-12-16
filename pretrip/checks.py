@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timezone
 
-from . import airports, atc, notams, rules, weather
+from . import airports, atc, notams, rules, takeoff, weather
 
 log = logging.getLogger(__name__)
 
@@ -11,7 +11,7 @@ def check_leg(leg, cfg):
     dest_icao = airports.icao(leg.dest)
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
-           "wx": None, "wx_note": None}
+           "wx": None, "wx_note": None, "takeoff": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -51,6 +51,16 @@ def check_leg(leg, cfg):
         log.warning("ops rules failed for %s: %s", leg.dest, e)
         rep["errors"].append(f"Ops-spec rules (thunderstorms / Exemption 10332) failed: {e}")
     rep["wx"], rep["wx_note"] = headline(rep, leg, cfg["weather"])
+
+    tcfg = cfg.get("takeoff_alternate") or {}
+    if tcfg.get("enabled", False):
+        try:
+            rep["takeoff"] = check_takeoff(leg, cfg)
+        except Exception as e:
+            log.warning("takeoff alternate check failed for %s: %s", leg.origin, e)
+            rep["errors"].append(f"Takeoff alternate check failed: {e}")
+    if rep["takeoff"] and rep["takeoff"]["status"] != takeoff.NOT_REQUIRED:
+        rep["flags"].append(f"{leg.origin} {rep['takeoff']['status']}")
     if rep["wx"] and rep["wx"]["status"] != weather.OK:
         rep["flags"].append(f"{leg.dest} {rep['wx']['status']} ({rep['wx']['source']})")
     if rep["notams"]:
@@ -60,6 +70,17 @@ def check_leg(leg, cfg):
         for e in evs:
             rep["flags"].append(f"{apt} {e['type']}")
     return rep
+
+
+def check_takeoff(leg, cfg):
+    icao = airports.icao(leg.origin)
+    taf, metar = weather.fetch_taf(icao), weather.fetch_metar(icao)
+    raw = None
+    if notams.provider() != "none":
+        raw = [notams.normalize(n) for n in notams.fetch(icao)]
+    out = takeoff.check(leg, taf, metar, cfg.get("approaches") or {}, raw, cfg)
+    out["metar"] = weather.metar_summary(metar)
+    return out
 
 
 def headline(rep, leg, cfg, now=None):
@@ -110,6 +131,10 @@ def alert_text(rep):
         mc = rep["metar_check"]
         lines.append(f"  Now (METAR): {mc['status'] + ' ' + ', '.join(mc['reasons']) if mc else ''}")
         lines.append(f"  {rep['metar']}")
+    t = rep.get("takeoff")
+    if t:
+        lines.append(f"Takeoff alt {leg.origin}: {t['status']} (mins: {t['minimums']})")
+        lines += [f"  {r}" for r in t["reasons"] + t["notes"]]
     if rep["notams"] is None:
         lines.append("NOTAMs: not checked")
     elif rep["notams"]:

@@ -194,6 +194,15 @@ On top of the 1-2-3 check (all values in `config.yaml` under `weather`):
   so. If NOTAMs aren't being checked, the exemption isn't applied
   (`require_notam_check`).
 
+- **Takeoff alternate**: required when the flight could not return to the
+  departure airport with CAT I minimums. The departure TAF (from departure
+  to 1 hour after) and, close to departure, the METAR are compared with the
+  lowest operational CAT I approach at the departure airport from the
+  `approaches` table (ILS/runway closure NOTAMs take an approach out). With
+  no approach data it uses `default_minimums` and says so. Thunderstorms at
+  the departure airport are a note only unless `thunderstorms_require` is
+  true. Settings under `takeoff_alternate` in `config.yaml`.
+
 ### Approach data
 
 The exemption needs to know each destination's CAT I and CAT II/III
