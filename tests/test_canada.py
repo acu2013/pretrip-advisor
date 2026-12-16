@@ -58,15 +58,23 @@ def test_runway_csv_skips_closed_and_helipads():
     assert [r["name"] for r in runways.for_airport("CYYZ")] == ["06L/24R", "15R/33L"]
 
 
-def test_good_weather_no_alternate_even_where_123_would_say_near():
+def test_good_weather_no_alternate():
     w = run(taf(6, 3500))   # 1-2-3 OK; FAF test: 3500+569 >= 3700
     assert w["status"] == weather.OK and w["canada"]["ok"], fails(w)
+    assert "1-2-3 rule: ok" in w["reasons"]
 
 
-def test_replaces_123():
+def test_canada_fail_overrides_123_ok():
+    w = run(taf("6+", 4000, wx="-FZDZ"))   # 1-2-3 fine, freezing drizzle fails Canada
+    assert w["status"] == weather.ALT
+
+
+def test_replace_mode():
     # 1-2-3 says alternate required (ceiling 1900); Canadian MDA option passes: 1900+569 >= 600+1500, vis 6
     apps = {"YYZ": [dict(APPS["YYZ"][0], mda_ft=600)]}
-    w = run(taf("6+", 1900), apps=apps)
+    cfg = copy.deepcopy(WCFG)
+    cfg["canada"]["mode"] = "replace"
+    w = run(taf("6+", 1900), apps=apps, cfg=cfg)
     assert w["status"] == weather.OK and w["reasons_123"]
 
 
@@ -101,9 +109,9 @@ def test_notams_not_checked():
     assert run(taf("6+", 4000), raw=None)["status"] == weather.ALT
 
 
-def test_stricter_mode():
-    cfg = copy.deepcopy(WCFG)
-    cfg["canada"]["mode"] = "stricter"
+def test_stricter_is_default():
+    assert WCFG["canada"]["mode"] == "stricter"
+    cfg = WCFG
     apps = {"YYZ": [dict(APPS["YYZ"][0], mda_ft=600)]}
     assert run(taf("6+", 1900), apps=apps, cfg=cfg)["status"] == weather.ALT
 

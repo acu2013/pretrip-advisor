@@ -94,7 +94,7 @@ def headline(rep, leg, cfg, now=None):
         return None, None
     best = {"status": w["status"], "source": "TAF for ETA window"}
     if w.get("canada"):
-        best["source"] = "Canadian rule, TAF for ETA window"
+        best["source"] = "1-2-3 and Canadian rules, TAF for ETA window"
         if m and m["status"] != weather.OK:
             return best, f"Current METAR: {m['status'].lower()} by the 1-2-3 values"
         return best, None

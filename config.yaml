@@ -49,21 +49,21 @@ weather:
 
   # Canadian "no alternate required" rule, 1 h before to 1 h after ETA
   # (same window as above). Used for destinations in `countries`.
-  # Readings marked GUESS are defaults until confirmed.
+  # Readings below confirmed by Andy (2026-12-16).
   canada:
     enabled: true
     countries: ["CA"]
-    # replace = used instead of the 1-2-3 rule there (GUESS);
-    # stricter = both run, worse result wins.
-    mode: replace
+    # stricter = both the 1-2-3 rule and this rule run, the more
+    # restrictive result wins. replace = this rule instead of 1-2-3.
+    mode: stricter
     min_visibility_sm: 3.0     # no forecast visibility below this
-    # Fog risk = this pattern in any TAF group in the window (TEMPO/PROB too). GUESS
+    # Fog risk = this pattern in any TAF group in the window (TEMPO/PROB too).
     fog_pattern: 'FG'
-    # Freezing rain, freezing drizzle, ice pellets (sleet). GUESS
+    # Freezing rain, freezing drizzle, ice pellets (sleet).
     freezing_pattern: 'FZRA|FZDZ|PL'
     # Ceiling + field elevation must reach FAF altitude + margin with this
     # visibility, or MDA + margin with that visibility. FAF/MDA (MSL) come
-    # from `approaches` (faf_ft / mda_ft). GUESS on the MSL conversion.
+    # from `approaches` (faf_ft / mda_ft).
     faf_margin_ft: 1000
     faf_visibility_sm: 3.0
     mda_margin_ft: 1500

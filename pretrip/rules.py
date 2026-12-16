@@ -135,11 +135,12 @@ def apply(rep, leg, cfg, approaches, raw_notams, ncfg):
         cstatus = weather.OK if res["ok"] else weather.ALT
         w["reasons"].append("Canadian rule: " + ("no alternate required" if res["ok"]
                                                   else "alternate required"))
-        if cfg["canada"].get("mode", "replace") == "replace":
+        if cfg["canada"].get("mode", "stricter") == "replace":
             w["reasons_123"] = [r for r in w["reasons"] if not r.startswith(("Thunderstorms", "Canadian"))]
             w["reasons"] = [r for r in w["reasons"] if r.startswith(("Thunderstorms", "Canadian"))]
             w["status"] = weather.ALT if ts else cstatus
         else:
+            w["reasons"].insert(-1, f"1-2-3 rule: {w['status'].lower()}")
             w["status"] = max(w["status"], cstatus, key=weather.RANK.get)
         return  # Exemption 10332 is not used at Canadian airports
     ecfg = cfg.get("exemption_10332") or {}
