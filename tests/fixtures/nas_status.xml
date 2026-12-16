@@ -20,4 +20,10 @@
     <Name>Ground Stops</Name>
     <Ground_Stop_List><Program><ARPT>SFO</ARPT><Reason>wx</Reason><End_Time>8:00 pm EST</End_Time></Program></Ground_Stop_List>
   </Delay_type>
+  <Delay_type>
+    <Name>Airport Closures</Name>
+    <Airport_Closure_List>
+      <Airport><ARPT>BOS</ARPT><Reason>!BOS 12/045 BOS AD AP CLSD TO NON SKED TRANSIENT GA ACFT EXC PPR</Reason><Start>Dec 01 at 05:00 UTC.</Start><Reopen>Mar 01 at 04:59 UTC.</Reopen></Airport>
+    </Airport_Closure_List>
+  </Delay_type>
 </AIRPORT_STATUS_INFORMATION>

@@ -33,6 +33,10 @@ weather:
   # or "ignore". Check this against your ops specs.
   tempo: count
   prob: count
+  # When the ETA is this close, a current METAR that is worse than the TAF
+  # becomes the headline status (and the page says so). Further out, a worse
+  # METAR is shown as a note only.
+  metar_in_headline_within_minutes: 180
 
 notams:
   # Only NOTAMs active within this window around ETA are shown.
@@ -58,6 +62,11 @@ atc:
   # departure/arrival delays and closures.
   check_departure: true
   check_arrival: true
+  # Ignore NAS Status entries whose text matches any of these regular
+  # expressions (upper case), e.g. closures that only apply to GA.
+  ignore_patterns:
+    - 'NON[ -]?SKED'
+    - 'TRANSIENT GA'
 
 alerts:
   enabled: true

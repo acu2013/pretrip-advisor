@@ -1,5 +1,6 @@
 """Run all checks for one leg and build a report."""
 import logging
+from datetime import datetime, timezone
 
 from . import airports, atc, notams, weather
 
@@ -9,7 +10,8 @@ log = logging.getLogger(__name__)
 def check_leg(leg, cfg):
     dest_icao = airports.icao(leg.dest)
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
-           "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None}
+           "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
+           "wx": None, "wx_note": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -32,17 +34,18 @@ def check_leg(leg, cfg):
 
     try:
         events = atc.fetch()
+        ignore = cfg["atc"].get("ignore_patterns") or []
         if cfg["atc"].get("check_departure", True):
-            rep["atc"][leg.origin] = atc.for_airport(events, leg.origin)
+            rep["atc"][leg.origin] = atc.for_airport(events, leg.origin, ignore)
         if cfg["atc"].get("check_arrival", True):
-            rep["atc"][leg.dest] = atc.for_airport(events, leg.dest)
+            rep["atc"][leg.dest] = atc.for_airport(events, leg.dest, ignore)
     except Exception as e:
         log.warning("NAS status check failed: %s", e)
         rep["errors"].append(f"ATC status unavailable: {e}")
 
-    w = rep["weather"]
-    if w and w["status"] != weather.OK:
-        rep["flags"].append(f"{leg.dest} {w['status']}")
+    rep["wx"], rep["wx_note"] = headline(rep, leg, cfg["weather"])
+    if rep["wx"] and rep["wx"]["status"] != weather.OK:
+        rep["flags"].append(f"{leg.dest} {rep['wx']['status']} ({rep['wx']['source']})")
     if rep["notams"]:
         cats = sorted({c for n in rep["notams"] for c in n["categories"]})
         rep["flags"].append(f"{leg.dest} NOTAMs: {', '.join(c.replace('_', ' ') for c in cats)}")
@@ -52,17 +55,37 @@ def check_leg(leg, cfg):
     return rep
 
 
+def headline(rep, leg, cfg, now=None):
+    """Pick the destination weather status to lead with, and say where it
+    came from. The TAF for the ETA window is the basis. When the ETA is
+    close (metar_in_headline_within_minutes), a worse current METAR wins.
+    Otherwise a worse METAR is shown as a note."""
+    w, m = rep["weather"], rep["metar_check"]
+    if not w:
+        return None, None
+    best = {"status": w["status"], "source": "TAF for ETA window"}
+    if not m or weather.RANK[m["status"]] <= weather.RANK[w["status"]]:
+        return best, None
+    now = now or datetime.now(timezone.utc)
+    close = (leg.arr - now).total_seconds() / 60 <= cfg.get("metar_in_headline_within_minutes", 180)
+    if close:
+        return {"status": m["status"], "source": "current METAR, worse than the TAF"}, None
+    return best, f"Current METAR is worse ({m['status'].lower()}), but ETA is still hours away"
+
+
 def alert_text(rep):
     leg = rep["leg"]
     lines = [f"{leg.flight} {leg.origin}-{leg.dest} dep {leg.dep_local():%H:%M} local "
              f"({leg.dep:%H%MZ}), ETA {leg.arr_local():%H:%M} local"]
     w = rep["weather"]
     if w:
-        lines.append(f"WX {leg.dest}: {w['status']}")
-        lines += [f"  {r}" for r in w["reasons"]]
+        lines.append(f"WX {leg.dest}: {rep['wx']['status']} ({rep['wx']['source']})")
+        lines += [f"  TAF: {r}" for r in w["reasons"]]
+        if rep["wx_note"]:
+            lines.append(f"  {rep['wx_note']}")
     if rep["metar"]:
         mc = rep["metar_check"]
-        lines.append(f"  Now (METAR, not a forecast for ETA): {mc['status'] if mc else ''}")
+        lines.append(f"  Now (METAR): {mc['status'] + ' ' + ', '.join(mc['reasons']) if mc else ''}")
         lines.append(f"  {rep['metar']}")
     if rep["notams"] is None:
         lines.append("NOTAMs: not checked")

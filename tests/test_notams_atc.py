@@ -54,3 +54,11 @@ def test_nas_status_parse():
     assert "Departure" in atl["details"] and "30 minutes" in atl["details"]
     assert atc.for_airport(evs, "SFO")[0]["type"] == "Ground Stops"
     assert atc.for_airport(evs, "MSP") == []
+
+
+def test_ga_only_closure_ignored():
+    evs = atc.parse((Path(__file__).parent / "fixtures" / "nas_status.xml").read_text())
+    assert atc.for_airport(evs, "BOS")[0]["type"] == "Airport Closures"
+    ignore = yaml.safe_load(open("config.yaml"))["atc"]["ignore_patterns"]
+    assert atc.for_airport(evs, "BOS", ignore) == []
+    assert atc.for_airport(evs, "DEN", ignore)  # real GDP still shown

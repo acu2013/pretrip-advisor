@@ -1,6 +1,7 @@
 """ATC delays, ground stops, ground delay programs and closures from the
 FAA NAS Status feed (nasstatus.faa.gov). This is the current picture only;
 it cannot forecast delays hours ahead."""
+import re
 import xml.etree.ElementTree as ET
 
 from . import http
@@ -38,5 +39,8 @@ def parse(xml_text):
     return out
 
 
-def for_airport(events, iata):
-    return [e for e in events if e["airport"] == iata.upper()]
+def for_airport(events, iata, ignore_patterns=()):
+    """Entries for one airport, minus those matching an ignore pattern."""
+    pats = [re.compile(p) for p in ignore_patterns]
+    return [e for e in events if e["airport"] == iata.upper()
+            and not any(p.search(f"{e['type']} {e['details']}".upper()) for p in pats)]
