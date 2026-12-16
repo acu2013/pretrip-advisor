@@ -1,9 +1,10 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>pretrip-advisor</Name>
-  <!-- Local image built on the Unraid server (see README, "Run it on Unraid"). Not pulled from any registry. -->
-  <Repository>pretrip-advisor:latest</Repository>
-  <Registry/>
+  <!-- Private image on GitHub Container Registry, built by GitHub Actions on every push to main.
+       Needs a one-time "docker login ghcr.io" on the server (see README, "Run it on Unraid"). -->
+  <Repository>ghcr.io/acu2013/pretrip-advisor:latest</Repository>
+  <Registry>https://github.com/acu2013/pretrip-advisor/pkgs/container/pretrip-advisor</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
@@ -21,7 +22,7 @@
   <DateInstalled/>
   <DonateText/>
   <DonateLink/>
-  <Requires>Build the image first: docker build -t pretrip-advisor:latest /mnt/user/appdata/pretrip-advisor/src . Copy config.yaml to /mnt/user/appdata/pretrip-advisor/config.yaml before starting.</Requires>
+  <Requires>One-time registry login on the server: docker login ghcr.io -u acu2013 (password: a GitHub classic token with read:packages). Copy config.yaml to /mnt/user/appdata/pretrip-advisor/config.yaml before starting.</Requires>
   <Config Name="Web UI port" Target="8080" Default="8080" Mode="tcp" Description="Status page port on the server." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Config file" Target="/app/config.yaml" Default="/mnt/user/appdata/pretrip-advisor/config.yaml" Mode="ro" Description="Thresholds, buffers, NOTAM filters, alert timing. Must be an existing FILE, copied from the repo, before first start." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pretrip-advisor/config.yaml</Config>
   <Config Name="Data folder" Target="/data" Default="/mnt/user/appdata/pretrip-advisor/data" Mode="rw" Description="Remembers which legs were already alerted." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pretrip-advisor/data</Config>

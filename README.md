@@ -38,68 +38,103 @@ After pulling new code, run `docker compose up -d --build`.
 
 ## Run it on Unraid
 
-The repo is private, so the image is **built on the Unraid server** and not
-pulled from a registry. Publishing it to GitHub Container Registry would also
-work, but then Unraid needs a registry login (or the image must be public),
-and building locally avoids both.
+Every push to `main` makes GitHub Actions run the tests, build the image and
+publish it to GitHub Container Registry as
+`ghcr.io/acu2013/pretrip-advisor:latest`. The package is **private** (it
+inherits the private repo's visibility), so the Unraid server logs in to the
+registry once. After that, the Docker tab shows **update available** whenever
+there is a new build, and **apply update** pulls it.
 
-Everything lives under `/mnt/user/appdata/pretrip-advisor/`:
+Everything on the server lives under `/mnt/user/appdata/pretrip-advisor/`:
 
 ```
 /mnt/user/appdata/pretrip-advisor/
-  src/           the code (this repo)
-  config.yaml    your settings (copied from src/, then edited)
-  data/          created automatically
+  config.yaml    your settings
+  data/          created automatically (alert history, test flights)
 ```
 
-Secrets (feed URL, ntfy topic, FAA keys) are entered in the Unraid container
-form as masked variables, so no `.env` file is needed on Unraid.
+Secrets (feed URL, ntfy topic, FAA keys) go in the Unraid container form as
+masked variables, so no `.env` file is needed on Unraid.
 
-**1. Get the code onto the server.** Either:
-- On GitHub, click **Code > Download ZIP**, unzip it, and copy the folder to
-  the `appdata` share as `pretrip-advisor/src` (over the network share), or
-- In the Unraid terminal (top-right `>_` icon), clone with a GitHub personal
-  access token that has read access to this repo:
-  ```sh
-  mkdir -p /mnt/user/appdata/pretrip-advisor
-  git clone https://github.com/acu2013/pretrip-advisor.git /mnt/user/appdata/pretrip-advisor/src
-  ```
-  (use your GitHub username and the token as the password when asked).
+### 1. Create a GitHub token (one time)
 
-**2. Build the image and set up config** in the Unraid terminal:
+GitHub Container Registry needs a **classic** personal access token
+(fine-grained tokens don't work for it):
+
+1. GitHub > your picture > **Settings** > **Developer settings** >
+   **Personal access tokens** > **Tokens (classic)** > **Generate new token
+   (classic)**.
+2. Note: `unraid ghcr`. Expiration: your choice (when it expires, update
+   checks fail until you log in again with a new token).
+3. Tick only **read:packages**. Generate, and copy the token.
+
+### 2. Log in from Unraid (one time)
+
+In the Unraid terminal (top-right `>_` icon):
+
 ```sh
-cd /mnt/user/appdata/pretrip-advisor
-docker build -t pretrip-advisor:latest src
-cp src/config.yaml config.yaml
-mkdir -p data
-cp src/unraid/pretrip-advisor.xml /boot/config/plugins/dockerMan/templates-user/my-pretrip-advisor.xml
+docker login ghcr.io -u acu2013
+# Password: paste the token
 ```
-Copy `config.yaml` **before** the first start. If the file is missing, Docker
-creates a folder with that name instead and the app won't start.
 
-**3. Add the container.** In the **Docker** tab, click **Add Container**,
-then choose **pretrip-advisor** from the **Template** list. Fill in:
+Unraid keeps `/root` in memory, so this login is lost on reboot. To keep it,
+save it to the flash drive and restore it at boot:
+
+```sh
+mkdir -p /boot/config/ghcr
+cp /root/.docker/config.json /boot/config/ghcr/config.json
+echo 'mkdir -p /root/.docker && cp /boot/config/ghcr/config.json /root/.docker/config.json' >> /boot/config/go
+```
+
+A running container keeps working without the login; only update checks and
+pulls need it.
+
+### 3. Settings file and template
+
+```sh
+mkdir -p /mnt/user/appdata/pretrip-advisor/data
+cd /mnt/user/appdata/pretrip-advisor
+curl -fsSL -u acu2013 -o config.yaml https://raw.githubusercontent.com/acu2013/pretrip-advisor/main/config.yaml
+curl -fsSL -u acu2013 -o /boot/config/plugins/dockerMan/templates-user/my-pretrip-advisor.xml \
+  https://raw.githubusercontent.com/acu2013/pretrip-advisor/main/unraid/pretrip-advisor.xml
+```
+
+(`curl` asks for a password: paste the same token. If it is refused, the
+token also needs the **repo** scope, or just download the two files from
+GitHub in your browser and copy them to those paths over the network share.)
+
+Copy `config.yaml` **before** the first start. If the file is missing,
+Docker creates a folder with that name instead and the app won't start. If
+you already have a `config.yaml` there from before, keep yours.
+
+### 4. Add the container
+
+In the **Docker** tab, click **Add Container**, then choose
+**pretrip-advisor** from the **Template** list. Fill in:
 - **Schedule feed URL**: your iCal link
 - **ntfy topic**: your topic name
 - **NOTAM provider**: leave `none` until you have FAA credentials
 - Port `8080` (change the host side if 8080 is taken)
 - **Time zone** (under "Show more settings"): only affects log times
 
-Click **Apply**. Turn on **Autostart** for the container on the Docker tab so
-it comes back after a reboot (the template also sets
-`--restart unless-stopped`). Open the page from the container's **WebUI**
-menu, or at `http://<server-ip>:8080`.
+Click **Apply**. Turn on **Autostart** for the container so it comes back
+after a reboot. Open the page from the container's **WebUI** menu, or at
+`http://<server-ip>:8080`.
 
-**Changing settings:** edit `/mnt/user/appdata/pretrip-advisor/config.yaml`
-(over the share or in the terminal), then restart the container from the
-Docker tab.
+**Switching from the locally built image:** on the Docker tab, click the
+existing container > **Edit**, change **Repository** to
+`ghcr.io/acu2013/pretrip-advisor:latest`, and click **Apply**. Your settings
+and appdata stay.
 
-**Updating the code:** get the new code into `src` (download again, or
-`git -C /mnt/user/appdata/pretrip-advisor/src pull`), run
-`docker build -t pretrip-advisor:latest /mnt/user/appdata/pretrip-advisor/src`,
-then on the Docker tab click the container > **Edit** > **Apply** so it is
-recreated from the new image. Unraid will show the update status as "not
-available" because the image is local; that is expected.
+**Changing settings:** edit `/mnt/user/appdata/pretrip-advisor/config.yaml`,
+then restart the container from the Docker tab.
+
+**Updating:** on the Docker tab, click **Check for Updates**, then **apply
+update** on the container. Unraid also checks on its own schedule.
+
+**Building it yourself instead** (no registry): clone the repo to the server,
+run `docker build -t pretrip-advisor:latest <folder>`, and set Repository to
+`pretrip-advisor:latest`. Update checks won't work that way.
 
 ## Settings
 
