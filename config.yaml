@@ -1,0 +1,72 @@
+# Pre-trip advisor settings.
+# Edit these to match your company ops specs, then restart the container
+# (docker compose restart). Secrets (feed URL, API keys, ntfy topic,
+# Telegram token) do NOT go here: they go in the .env file.
+#
+# PLANNING AID ONLY. This does not replace official dispatch, release,
+# weather and NOTAM sources.
+
+schedule:
+  refresh_minutes: 30          # how often to re-read the crew schedule feed
+  days_ahead: 7                # legs shown on the status page
+  # Leg prefixes that mean "deadhead" (shown, but not treated as flown).
+  deadhead_prefixes: ["DD", "D"]
+
+weather:
+  # Alternate required if the forecast at the destination drops BELOW
+  # these values at any time in the window around ETA.
+  # Default is the standard 1-2-3 rule.
+  alternate_required:
+    ceiling_ft: 2000
+    visibility_sm: 3.0
+  window_before_eta_minutes: 60
+  window_after_eta_minutes: 60
+  # "Near minimums" = at or above the values above, but less than
+  # value + buffer. Example: ceiling 2000-2499 ft or vis 3-3.9 SM.
+  near_minimums_buffer:
+    ceiling_ft: 500
+    visibility_sm: 1.0
+  # Which cloud layers count as a ceiling. VV (vertical visibility) always counts.
+  ceiling_covers: ["BKN", "OVC", "OVX"]
+  # How to treat TEMPO and PROB30/PROB40 groups: "count" (treat them like
+  # the main forecast), "near" (only ever raise them to near minimums),
+  # or "ignore". Check this against your ops specs.
+  tempo: count
+  prob: count
+
+notams:
+  # Only NOTAMs active within this window around ETA are shown.
+  window_before_eta_minutes: 60
+  window_after_eta_minutes: 60
+  # Each category is a list of regular expressions matched against the
+  # NOTAM text (upper case). A NOTAM is shown if any pattern matches.
+  categories:
+    runway_closure:
+      - '\bRWY\b[^.]*\bCLSD\b'
+      - '\bRWY\b[^.]*\bCLOSED\b'
+    ils_out:
+      - '\b(ILS|LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b[^.]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+    runway_condition:
+      - '\bFICON\b'
+      - '\bRWYCC\b'
+  # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
+  # at or below this value. 6 = dry; 5 = wet/good.
+  rwycc_flag_at_or_below: 4
+
+atc:
+  # Check FAA NAS Status for ground stops, ground delay programs,
+  # departure/arrival delays and closures.
+  check_departure: true
+  check_arrival: true
+
+alerts:
+  enabled: true
+  lead_time_minutes: 60        # alert this long before scheduled departure
+  channel: ntfy                # ntfy, telegram, or none
+  ntfy_server: https://ntfy.sh # topic goes in .env as NTFY_TOPIC
+  # "always": send a summary for every leg. "issues": only when something
+  # is flagged (alternate required, near mins, NOTAM hit, ATC delay).
+  send: always
+  include_deadheads: false
+
+cache_minutes: 10              # reuse weather/NOTAM/ATC answers this long

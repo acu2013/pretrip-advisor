@@ -1,0 +1,159 @@
+"""Web status page plus a background loop that refreshes the schedule and
+sends alerts. Run with: python -m pretrip.app"""
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from flask import Flask, redirect, render_template_string, request
+
+from . import alerts, checks, config, http, schedule
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("pretrip")
+
+CHECK_HOURS = 36  # legs departing sooner than this get checked on the page
+
+state = {"legs": [], "refreshed": None, "error": None}
+lock = threading.Lock()
+app = Flask(__name__)
+
+
+def cfg():
+    c = config.load()
+    http.CACHE_SECONDS = int(c.get("cache_minutes", 10)) * 60
+    return c
+
+
+def refresh_schedule(c):
+    url = os.environ.get("FEED_URL")
+    if not url:
+        raise RuntimeError("FEED_URL not set in .env")
+    legs = schedule.parse_ical(schedule.fetch(url), c["schedule"]["deadhead_prefixes"])
+    with lock:
+        state.update(legs=legs, refreshed=datetime.now(timezone.utc), error=None)
+    log.info("schedule refreshed: %d legs", len(legs))
+
+
+def upcoming(c, now=None):
+    now = now or datetime.now(timezone.utc)
+    horizon = now + timedelta(days=c["schedule"]["days_ahead"])
+    with lock:
+        return [l for l in state["legs"] if l.arr > now and l.dep < horizon]
+
+
+def loop():
+    sent = alerts.SentLog(os.path.join(os.environ.get("DATA_DIR", "data"), "alerts_sent.json"))
+    while True:
+        try:
+            c = cfg()
+            stale = (state["refreshed"] is None or datetime.now(timezone.utc) - state["refreshed"]
+                     > timedelta(minutes=c["schedule"]["refresh_minutes"]))
+            if stale:
+                refresh_schedule(c)
+            a = c["alerts"]
+            if a.get("enabled") and a.get("channel", "none") != "none":
+                for leg in alerts.due(upcoming(c), sent, a):
+                    rep = checks.check_leg(leg, c)
+                    if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
+                        title = f"{leg.flight} {leg.origin}-{leg.dest}: " + (
+                            "; ".join(rep["flags"]) if rep["flags"] else "no flags")
+                        alerts.send(title, checks.alert_text(rep), a)
+                        log.info("alert sent for %s", leg.key)
+                    sent.add(leg.key)
+        except Exception as e:  # never log the feed URL
+            with lock:
+                state["error"] = str(e)[:300]
+            log.warning("background loop error: %s", state["error"])
+        time.sleep(60)
+
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pre-trip advisor</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:1rem;max-width:960px;color:#222}
+.leg{border:1px solid #ccc;border-radius:8px;padding:.75rem;margin:.75rem 0}
+.dh{opacity:.6}
+.badge{display:inline-block;padding:.1rem .5rem;border-radius:4px;font-weight:600;font-size:.85rem}
+.OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}
+pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
+.warn{color:#a40000}.note{font-size:.85rem;color:#555}
+</style></head><body>
+<h1>Pre-trip advisor</h1>
+<p class="note"><b>Planning aid only.</b> Not a substitute for your dispatch release,
+official weather, NOTAMs or ATC information.</p>
+<p class="note">Schedule refreshed {{ refreshed or "not yet" }}.
+{% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
+<form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
+<form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
+{% if not items %}<p>No legs in the next {{ days }} days.</p>{% endif %}
+{% for it in items %}{% set l = it.leg %}{% set r = it.rep %}
+<div class="leg {{ 'dh' if l.deadhead }}">
+<b>{{ l.dep_local().strftime('%a %d %b') }}</b> &nbsp; <b>{{ l.flight }}</b>
+{{ l.origin }}&rarr;{{ l.dest }} &nbsp; {{ l.dep_local().strftime('%H:%M') }}-{{ l.arr_local().strftime('%H:%M') }} local
+({{ l.dep.strftime('%H%MZ') }}-{{ l.arr.strftime('%H%MZ') }}) {{ l.equipment }}
+{% if l.deadhead %}<i>deadhead</i>{% endif %} <span class="note">trip {{ l.trip }}</span>
+{% if r %}
+  {% set w = r.weather %}
+  <div>WX {{ l.dest }}:
+  {% if w %}<span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT'}.get(w.status,'UNK') }}">{{ w.status }}</span>
+  {% for x in w.reasons %}<div class="note">{{ x }}</div>{% endfor %}{% endif %}</div>
+  {% if r.metar %}<pre>{{ r.metar }}</pre>{% endif %}
+  {% if r.taf_raw %}<pre>{{ r.taf_raw }}</pre>{% endif %}
+  <div>NOTAMs {{ l.dest }}: {% if r.notams is none %}not checked{% elif not r.notams %}none flagged{% endif %}</div>
+  {% for n in r.notams %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
+    {% if not evs %}no delays reported{% endif %}
+    {% for e in evs %}<div class="warn">{{ e.type }}: {{ e.details }}</div>{% endfor %}</div>{% endfor %}
+  {% for e in r.errors %}<div class="warn">{{ e }}</div>{% endfor %}
+{% else %}
+  <div class="note">More than {{ hours }} h out, so no TAF yet. <a href="/?all=1">Check anyway</a></div>
+{% endif %}
+</div>{% endfor %}
+</body></html>"""
+
+
+@app.get("/")
+def index():
+    c = cfg()
+    now = datetime.now(timezone.utc)
+    check_all = request.args.get("all") == "1"
+    items = []
+    for leg in upcoming(c, now):
+        due = check_all or leg.dep - now < timedelta(hours=CHECK_HOURS)
+        items.append({"leg": leg, "rep": checks.check_leg(leg, c) if due else None})
+    refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
+    return render_template_string(PAGE, items=items, refreshed=refreshed, error=state["error"],
+                                  days=c["schedule"]["days_ahead"], hours=CHECK_HOURS)
+
+
+@app.post("/refresh")
+def refresh():
+    try:
+        refresh_schedule(cfg())
+    except Exception as e:
+        with lock:
+            state["error"] = str(e)[:300]
+    return redirect("/")
+
+
+@app.post("/test-alert")
+def test_alert():
+    try:
+        alerts.send("Pre-trip advisor test", "Test alert. Alerts are working.", cfg()["alerts"])
+    except Exception as e:
+        with lock:
+            state["error"] = f"Test alert failed: {e}"
+    return redirect("/")
+
+
+def main():
+    threading.Thread(target=loop, daemon=True).start()
+    from waitress import serve
+    serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+
+
+if __name__ == "__main__":
+    main()
