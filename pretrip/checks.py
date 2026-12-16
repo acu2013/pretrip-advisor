@@ -9,13 +9,15 @@ log = logging.getLogger(__name__)
 def check_leg(leg, cfg):
     dest_icao = airports.icao(leg.dest)
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
-           "notams": None, "atc": {}, "flags": [], "taf_raw": None}
+           "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
         rep["taf_raw"] = taf.get("rawTAF") if taf else None
         rep["weather"] = weather.evaluate_taf(taf, leg.arr, cfg["weather"])
-        rep["metar"] = weather.metar_summary(weather.fetch_metar(dest_icao))
+        metar = weather.fetch_metar(dest_icao)
+        rep["metar"] = weather.metar_summary(metar)
+        rep["metar_check"] = weather.evaluate_metar(metar, cfg["weather"])
     except Exception as e:  # keep going with the other checks
         log.warning("weather check failed for %s: %s", dest_icao, e)
         rep["errors"].append(f"Weather unavailable: {e}")
@@ -27,8 +29,6 @@ def check_leg(leg, cfg):
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
             rep["errors"].append(f"NOTAMs unavailable: {e}")
-    else:
-        rep["errors"].append("NOTAMs not configured (set NOTAM_PROVIDER)")
 
     try:
         events = atc.fetch()
@@ -61,8 +61,12 @@ def alert_text(rep):
         lines.append(f"WX {leg.dest}: {w['status']}")
         lines += [f"  {r}" for r in w["reasons"]]
     if rep["metar"]:
+        mc = rep["metar_check"]
+        lines.append(f"  Now (METAR, not a forecast for ETA): {mc['status'] if mc else ''}")
         lines.append(f"  {rep['metar']}")
-    if rep["notams"]:
+    if rep["notams"] is None:
+        lines.append("NOTAMs: not checked")
+    elif rep["notams"]:
         lines.append(f"NOTAMs {leg.dest}:")
         lines += [f"  {n['text'][:200]}" for n in rep["notams"]]
     for apt, evs in rep["atc"].items():

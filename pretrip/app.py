@@ -1,6 +1,8 @@
 """Web status page plus a background loop that refreshes the schedule and
 sends alerts. Run with: python -m pretrip.app"""
 import logging
+import traceback
+from urllib.parse import urlencode
 import os
 import threading
 import time
@@ -8,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
 
-from . import alerts, checks, config, http, schedule
+from . import alerts, checks, config, http, schedule, testflights
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
@@ -40,7 +42,13 @@ def upcoming(c, now=None):
     now = now or datetime.now(timezone.utc)
     horizon = now + timedelta(days=c["schedule"]["days_ahead"])
     with lock:
-        return [l for l in state["legs"] if l.arr > now and l.dep < horizon]
+        legs = list(state["legs"])
+    try:
+        legs += testflights.legs()
+    except Exception as e:
+        log.warning("test flights unreadable: %s", e)
+    legs.sort(key=lambda l: l.dep)
+    return [l for l in legs if l.arr > now and l.dep < horizon]
 
 
 def loop():
@@ -57,7 +65,7 @@ def loop():
                 for leg in alerts.due(upcoming(c), sent, a):
                     rep = checks.check_leg(leg, c)
                     if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
-                        title = f"{leg.flight} {leg.origin}-{leg.dest}: " + (
+                        title = ("TEST " if leg.test_id is not None else "") + f"{leg.flight} {leg.origin}-{leg.dest}: " + (
                             "; ".join(rep["flags"]) if rep["flags"] else "no flags")
                         alerts.send(title, checks.alert_text(rep), a)
                         log.info("alert sent for %s", leg.key)
@@ -88,22 +96,39 @@ official weather, NOTAMs or ATC information.</p>
 {% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
 <form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
 <form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
+<details{% if form_error %} open{% endif %}><summary>Add a test flight</summary>
+<form method="post" action="/test-flights" class="note">
+Flight <input name="flight" size="7" placeholder="DL530" required>
+From <input name="origin" size="4" placeholder="ATL" required>
+To <input name="dest" size="4" placeholder="DEN" required>
+Date (local dep) <input type="date" name="date" required>
+Dep <input name="dep" size="5" placeholder="14:08" required>
+Arr <input name="arr" size="5" placeholder="15:29" required>
+<button>Add</button><br>Times are local at each airport, like the schedule.
+Test flights are kept apart from your feed and get alerts like real legs.</form>
+{% if form_error %}<div class="warn">{{ form_error }}</div>{% endif %}</details>
 {% if not items %}<p>No legs in the next {{ days }} days.</p>{% endif %}
 {% for it in items %}{% set l = it.leg %}{% set r = it.rep %}
 <div class="leg {{ 'dh' if l.deadhead }}">
 <b>{{ l.dep_local().strftime('%a %d %b') }}</b> &nbsp; <b>{{ l.flight }}</b>
 {{ l.origin }}&rarr;{{ l.dest }} &nbsp; {{ l.dep_local().strftime('%H:%M') }}-{{ l.arr_local().strftime('%H:%M') }} local
 ({{ l.dep.strftime('%H%MZ') }}-{{ l.arr.strftime('%H%MZ') }}) {{ l.equipment }}
-{% if l.deadhead %}<i>deadhead</i>{% endif %} <span class="note">trip {{ l.trip }}</span>
+{% if l.deadhead %}<i>deadhead</i>{% endif %} {% if l.test_id is not none %}<span class="badge UNK">TEST</span>
+<form method="post" action="/test-flights/{{ l.test_id }}/delete" style="display:inline"><button>Remove</button></form>
+{% else %}<span class="note">trip {{ l.trip }}</span>{% endif %}
 {% if r %}
   {% set w = r.weather %}
   <div>WX {{ l.dest }}:
   {% if w %}<span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT'}.get(w.status,'UNK') }}">{{ w.status }}</span>
   {% for x in w.reasons %}<div class="note">{{ x }}</div>{% endfor %}{% endif %}</div>
-  {% if r.metar %}<pre>{{ r.metar }}</pre>{% endif %}
-  {% if r.taf_raw %}<pre>{{ r.taf_raw }}</pre>{% endif %}
-  <div>NOTAMs {{ l.dest }}: {% if r.notams is none %}not checked{% elif not r.notams %}none flagged{% endif %}</div>
-  {% for n in r.notams %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% if r.metar %}{% set mc = r.metar_check %}
+  <div class="note">Current conditions (METAR now, not a forecast for your ETA){% if mc %}:
+  <span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT'}.get(mc.status,'UNK') }}">{{ mc.status }}</span>
+  {{ mc.reasons|join(', ') }}{% endif %}</div><pre>{{ r.metar }}</pre>{% endif %}
+  {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
+  <pre>{{ r.taf_raw }}</pre>{% endif %}
+  <div>NOTAMs {{ l.dest }}: {% if r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
+  {% for n in r.notams or [] %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
   {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
     {% if not evs %}no delays reported{% endif %}
     {% for e in evs %}<div class="warn">{{ e.type }}: {{ e.details }}</div>{% endfor %}</div>{% endfor %}
@@ -123,10 +148,19 @@ def index():
     items = []
     for leg in upcoming(c, now):
         due = check_all or leg.dep - now < timedelta(hours=CHECK_HOURS)
-        items.append({"leg": leg, "rep": checks.check_leg(leg, c) if due else None})
+        rep = None
+        if due:
+            try:
+                rep = checks.check_leg(leg, c)
+            except Exception as e:
+                log.error("check failed for %s:\n%s", leg.key, traceback.format_exc())
+                rep = {"weather": None, "metar": None, "taf_raw": None, "notams": None,
+                       "atc": {}, "errors": [f"Check failed: {type(e).__name__}: {e}"]}
+        items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
     return render_template_string(PAGE, items=items, refreshed=refreshed, error=state["error"],
-                                  days=c["schedule"]["days_ahead"], hours=CHECK_HOURS)
+                                  days=c["schedule"]["days_ahead"], hours=CHECK_HOURS,
+                                  form_error=request.args.get("form_error"))
 
 
 @app.post("/refresh")
@@ -136,6 +170,25 @@ def refresh():
     except Exception as e:
         with lock:
             state["error"] = str(e)[:300]
+    return redirect("/")
+
+
+@app.post("/test-flights")
+def add_test_flight():
+    f = request.form
+    try:
+        testflights.add(f.get("flight", ""), f.get("origin", ""), f.get("dest", ""),
+                        f.get("date", ""), f.get("dep", ""), f.get("arr", ""))
+    except KeyError as e:
+        return redirect("/?" + urlencode({"form_error": f"Unknown airport {e}"}))
+    except ValueError as e:
+        return redirect("/?" + urlencode({"form_error": str(e)}))
+    return redirect("/")
+
+
+@app.post("/test-flights/<int:index>/delete")
+def remove_test_flight(index):
+    testflights.remove(index)
     return redirect("/")
 
 

@@ -43,6 +43,7 @@ class Leg:
     prefix: str = ""
     deadhead: bool = False
     raw: str = ""
+    test_id: int = None    # set for manually added test flights
 
     @property
     def key(self):

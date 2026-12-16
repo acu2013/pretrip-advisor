@@ -139,6 +139,21 @@ requested from the FAA (see faa.gov/about/initiatives/notam). Both are
 supported; set `NOTAM_PROVIDER` to the one you have credentials for. Until
 then NOTAMs show as "not configured" and everything else still works.
 
+## Test flights
+
+Open **Add a test flight** on the page to add a flight by hand (flight
+number, airports, local departure date and times). Test flights are stored in
+`data/test_flights.json`, separate from your schedule feed, are marked TEST,
+and get alerts like real legs, so a flight departing in about an hour is an
+easy way to try the whole thing. Remove them with their **Remove** button.
+
+## Flights beyond the TAF
+
+TAFs only reach about 24 to 30 hours ahead. For a later ETA the page says
+"No forecast available yet for this ETA" and shows, clearly labeled, the
+current METAR checked against your minimums and the latest TAF for
+reference. Neither is a forecast for your arrival time.
+
 ## How the schedule is read
 
 Each trip is one calendar event. In the description, each duty day starts

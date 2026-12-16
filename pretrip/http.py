@@ -23,7 +23,11 @@ def get(url, params=None, headers=None, as_json=True):
     h.update(headers or {})
     r = requests.get(url, params=params, headers=h, timeout=20)
     r.raise_for_status()
-    value = r.json() if as_json else r.text
+    if as_json:
+        # aviationweather.gov answers 204 / empty body when it has no data.
+        value = r.json() if r.status_code != 204 and r.content.strip() else []
+    else:
+        value = r.text
     _cache[k] = (time.time(), value)
     return value
 
