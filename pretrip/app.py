@@ -124,6 +124,9 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
   {% if w %}<div class="note">TAF for ETA window ({{ w.window[0].strftime('%H%MZ') }}-{{ w.window[1].strftime('%H%MZ') }}): {{ w.status }}</div>
   {% for x in w.reasons %}<div class="note">&nbsp; {{ x }}</div>{% endfor %}{% endif %}
   {% if r.wx_note %}<div class="warn">{{ r.wx_note }}</div>{% endif %}
+  {% if w and w.canada %}<div class="note">Canadian rule: {{ 'no alternate required' if w.canada.ok else 'alternate required' }}
+  {% for res, t in w.canada.tests %}<div class="{{ res }}">&nbsp; {{ res }} {{ t }}</div>{% endfor %}
+  {% if w.reasons_123 %}<div>&nbsp; (1-2-3 rule, not used here: {{ w.reasons_123|join('; ') }})</div>{% endif %}</div>{% endif %}
   {% if w and w.exemption_tests %}{% for label, tests in w.exemption_tests.items() %}
   <div class="note">Exemption 10332 {{ label }}: {{ 'applies' if w.exemption and w.exemption.label.endswith(label) else 'does not apply' }}
   {% for res, t in tests %}<div class="{{ res }}">&nbsp; {{ res }} {{ t }}</div>{% endfor %}</div>{% endfor %}{% endif %}</div>

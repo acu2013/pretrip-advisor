@@ -13,7 +13,7 @@ import re
 from datetime import timedelta
 
 from . import notams as notam_mod
-from . import weather
+from . import canada, weather
 
 RWY_RE = re.compile(r"\bRWY\s*0?(\d{1,2}[LRC]?)\b")
 
@@ -128,6 +128,20 @@ def apply(rep, leg, cfg, approaches, raw_notams, ncfg):
         w["reasons"] += [f"Thunderstorms: {t} (alternate required)" for t in ts]
     w["exemption"] = None
     w["exemption_tests"] = {}
+    w["canada"] = None
+    if canada.applies(leg, cfg):
+        res = canada.check(rep, leg, rep.get("taf"), approaches, raw_notams, cfg, ncfg)
+        w["canada"] = res
+        cstatus = weather.OK if res["ok"] else weather.ALT
+        w["reasons"].append("Canadian rule: " + ("no alternate required" if res["ok"]
+                                                  else "alternate required"))
+        if cfg["canada"].get("mode", "replace") == "replace":
+            w["reasons_123"] = [r for r in w["reasons"] if not r.startswith(("Thunderstorms", "Canadian"))]
+            w["reasons"] = [r for r in w["reasons"] if r.startswith(("Thunderstorms", "Canadian"))]
+            w["status"] = weather.ALT if ts else cstatus
+        else:
+            w["status"] = max(w["status"], cstatus, key=weather.RANK.get)
+        return  # Exemption 10332 is not used at Canadian airports
     ecfg = cfg.get("exemption_10332") or {}
     if w["status"] != weather.ALT or not ecfg.get("enabled", False):
         return

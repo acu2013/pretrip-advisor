@@ -16,6 +16,7 @@ def check_leg(leg, cfg):
     try:
         taf = weather.fetch_taf(dest_icao)
         rep["taf_raw"] = taf.get("rawTAF") if taf else None
+        rep["taf"] = taf
         rep["weather"] = weather.evaluate_taf(taf, leg.arr, cfg["weather"])
         metar = weather.fetch_metar(dest_icao)
         rep["metar"] = weather.metar_summary(metar)
@@ -92,6 +93,11 @@ def headline(rep, leg, cfg, now=None):
     if not w:
         return None, None
     best = {"status": w["status"], "source": "TAF for ETA window"}
+    if w.get("canada"):
+        best["source"] = "Canadian rule, TAF for ETA window"
+        if m and m["status"] != weather.OK:
+            return best, f"Current METAR: {m['status'].lower()} by the 1-2-3 values"
+        return best, None
     if w.get("exemption"):
         best["source"] = w["exemption"]["label"]
     if w.get("exemption") and m:
@@ -120,6 +126,9 @@ def alert_text(rep):
         lines += [f"  TAF: {r}" for r in w["reasons"]]
         if rep["wx_note"]:
             lines.append(f"  {rep['wx_note']}")
+        if w.get("canada"):
+            fails = [t for res, t in w["canada"]["tests"] if res == "FAIL"]
+            lines += [f"  Canada: {t}" for t in fails]
         for label, tests in (w.get("exemption_tests") or {}).items():
             fails = [t for res, t in tests if res != "PASS"]
             if w.get("exemption") and w["exemption"]["label"].endswith(label):

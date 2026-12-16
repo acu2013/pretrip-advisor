@@ -47,6 +47,34 @@ weather:
     # Matches TS, TSRA, +TSRA, VCTS, TSB15 etc. but not TSNO (sensor out).
     pattern: '(?<![A-Z])[+-]?(?:VC)?TS(?!NO)'
 
+  # Canadian "no alternate required" rule, 1 h before to 1 h after ETA
+  # (same window as above). Used for destinations in `countries`.
+  # Readings marked GUESS are defaults until confirmed.
+  canada:
+    enabled: true
+    countries: ["CA"]
+    # replace = used instead of the 1-2-3 rule there (GUESS);
+    # stricter = both run, worse result wins.
+    mode: replace
+    min_visibility_sm: 3.0     # no forecast visibility below this
+    # Fog risk = this pattern in any TAF group in the window (TEMPO/PROB too). GUESS
+    fog_pattern: 'FG'
+    # Freezing rain, freezing drizzle, ice pellets (sleet). GUESS
+    freezing_pattern: 'FZRA|FZDZ|PL'
+    # Ceiling + field elevation must reach FAF altitude + margin with this
+    # visibility, or MDA + margin with that visibility. FAF/MDA (MSL) come
+    # from `approaches` (faf_ft / mda_ft). GUESS on the MSL conversion.
+    faf_margin_ft: 1000
+    faf_visibility_sm: 3.0
+    mda_margin_ft: 1500
+    mda_visibility_sm: 6.0
+    min_runways: 2
+    # Override the OurAirports runway count per airport, e.g. {YOW: 2}
+    runway_count_override: {}
+    # If NOTAMs aren't checked, runway/approach status can't be confirmed:
+    # true = alternate required.
+    require_notam_check: true
+
   # Exemption 10332: no alternate needed when, in the ETA window, ceiling
   # and visibility meet these values, there are no thunderstorms, and the
   # destination has an operational approach of that kind (see `approaches`
@@ -137,10 +165,13 @@ alerts:
 #   type:   "CAT I" or "CAT II/III"
 #   runway: lets the app match ILS outage / runway closure NOTAMs
 #   da_ft and rvr_ft (or vis_sm): CAT I minimums
+#   faf_ft / mda_ft: FAF altitude and MDA in feet MSL (Canadian rule)
 # Example layout only (NOT real data, check your charts):
 #   BOS:
 #     - {name: "ILS RWY 4R", runway: "4R", type: "CAT I", da_ft: 200, rvr_ft: 1800}
 #     - {name: "ILS RWY 4R (CAT II/III)", runway: "4R", type: "CAT II/III"}
+#   YYZ:
+#     - {name: "ILS RWY 6L", runway: "6L", type: "CAT I", da_ft: 200, rvr_ft: 1800, faf_ft: 3000}
 approaches: {}
 
 cache_minutes: 10              # reuse weather/NOTAM/ATC answers this long

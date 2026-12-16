@@ -203,6 +203,19 @@ On top of the 1-2-3 check (all values in `config.yaml` under `weather`):
   the departure airport are a note only unless `thunderstorms_require` is
   true. Settings under `takeoff_alternate` in `config.yaml`.
 
+- **Canadian destinations** use the Canadian "no alternate required" rule
+  instead of 1-2-3 (`weather.canada.mode`), from 1 hour before to 1 hour
+  after ETA: no fog (FG in any TAF group, TEMPO/PROB included), no
+  visibility below 3 SM, no freezing rain/drizzle or ice pellets, ceiling at
+  least FAF altitude + 1000 ft with 3 SM or MDA + 1500 ft with 6 SM (FAF/MDA
+  in feet MSL from `approaches`; TAF ceiling + field elevation is compared),
+  and at least 2 operational runways. Runways come from the free
+  [OurAirports](https://ourairports.com/data/) list (downloaded once a month
+  into `data/`, not an official source) minus runways closed by NOTAM; you
+  can override the count per airport. "Risk" is judged from the TAF only.
+  Thunderstorms still require an alternate. Exemption 10332 is not used in
+  Canada.
+
 ### Approach data
 
 The exemption needs to know each destination's CAT I and CAT II/III
