@@ -70,7 +70,7 @@ weather:
 
 # Takeoff alternate: required when the flight could not return to the
 # departure airport with CAT I approach minimums or better.
-# DEFAULTS BELOW ARE GUESSES until checked against your ops specs.
+# Defaults confirmed against ops specs by Andy (2026-12-16).
 takeoff_alternate:
   enabled: true
   # Departure weather window (TAF), relative to scheduled departure.
