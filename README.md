@@ -491,6 +491,30 @@ date (December trips running into January are handled). Legs that start with
 legs (vacation, training, days off) are skipped. Hotel and layover lines are
 ignored.
 
+## Synced schedule page
+
+The **Synced schedule** link (next to *Refresh now*, and in the page
+footer) opens `/schedule`: everything the app read from the feed in its last
+sync, so you can check it against MiCrew. It shows:
+
+- when the feed was last synced, the last sync error if any, and a
+  **Sync now** button;
+- every event from yesterday on (`show past too` for older ones): title,
+  report and release times from the calendar event (local and Z), and for
+  trips each leg with its duty (Rpt day and report time), date, flight,
+  route, local and Zulu departure/arrival, equipment and deadhead prefix;
+- test flights, marked TEST;
+- the raw description text of each event, line by line: report lines bold,
+  legs green, layover/hotel lines grey, and lines the parser did not
+  understand or skipped (unknown airport, no `Rpt-` line before a leg, a
+  flight line in an unexpected format) in red. Events with such lines are
+  outlined red and open, and the count is at the top of the page.
+
+If the first `Rpt-` time of a trip differs from the calendar event's start
+time, a grey note says so. The app always uses the `Rpt-` line (local time at
+the first departure airport). The feed address is never shown on the page or
+in the log.
+
 ## Development
 
 ```sh

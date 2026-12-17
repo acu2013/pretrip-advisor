@@ -19,7 +19,7 @@ log = logging.getLogger("pretrip")
 
 CHECK_HOURS = 36  # legs departing sooner than this get checked on the page
 
-state = {"legs": [], "refreshed": None, "error": None}
+state = {"legs": [], "events": [], "refreshed": None, "error": None, "error_at": None}
 lock = threading.Lock()
 app = Flask(__name__)
 
@@ -35,10 +35,17 @@ def refresh_schedule(c):
     url = os.environ.get("FEED_URL")
     if not url:
         raise RuntimeError("FEED_URL not set (.env file, or the Unraid container settings)")
-    legs = schedule.parse_ical(schedule.fetch(url), c["schedule"]["deadhead_prefixes"])
+    legs, events = schedule.parse_feed(schedule.fetch(url), c["schedule"]["deadhead_prefixes"])
     with lock:
-        state.update(legs=legs, refreshed=datetime.now(timezone.utc), error=None)
-    log.info("schedule refreshed: %d legs", len(legs))
+        state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None)
+    problems = sum(len(e.problems) for e in events)
+    log.info("schedule refreshed: %d events, %d legs, %d lines not understood",
+             len(events), len(legs), problems)
+
+
+def set_error(msg):
+    with lock:
+        state.update(error=str(msg)[:300], error_at=datetime.now(timezone.utc))
 
 
 def upcoming(c, now=None):
@@ -85,8 +92,7 @@ def loop():
                         log.info("alert sent for %s", leg.key)
                     sent.add(leg.key)
         except Exception as e:  # never log the feed URL
-            with lock:
-                state["error"] = str(e)[:300]
+            set_error(e)
             log.warning("background loop error: %s", state["error"])
         # Wake up for the next scheduled NOTAM pull, but at least every minute.
         time.sleep(max(5, min(60, nap)))
@@ -125,6 +131,7 @@ official weather, NOTAMs or ATC information.</p>
 <p class="note">Schedule refreshed {{ refreshed or "not yet" }}.
 {% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
 <form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
+<a href="/schedule">Synced schedule</a>
 <form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
 {% if notam_info %}<p class="note">{{ notam_info }}</p>{% endif %}
 {% if pending %}<p class="WARN" id="notam-pending">NOTAMs not pulled yet for {{ pending|join(', ') }}
@@ -235,7 +242,7 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   <div class="note">More than {{ hours }} h out, so no TAF yet. <a href="/?all=1">Check anyway</a></div>
 {% endif %}
 </div>{% endfor %}
-<footer class="note" style="margin-top:2rem;border-top:1px solid #ddd;padding-top:.4rem">Pre-trip advisor version {{ version }}</footer>
+<footer class="note" style="margin-top:2rem;border-top:1px solid #ddd;padding-top:.4rem">Pre-trip advisor version {{ version }} &middot; <a href="/schedule">Synced schedule</a></footer>
 </body></html>"""
 
 
@@ -352,9 +359,15 @@ def refresh():
     try:
         refresh_schedule(cfg())
     except Exception as e:
-        with lock:
-            state["error"] = str(e)[:300]
-    return redirect("/")
+        set_error(e)
+    # Only ever go back to one of our own pages.
+    return redirect("/schedule" if request.form.get("next") == "schedule" else "/")
+
+
+@app.get("/schedule")
+def schedule_page():
+    from . import schedule_page as sp
+    return sp.render(cfg(), state, lock, show_past=request.args.get("past") == "1")
 
 
 @app.post("/test-flights")
@@ -406,8 +419,7 @@ def test_alert():
     try:
         alerts.send("Pre-trip advisor test", "Test alert. Alerts are working.", cfg()["alerts"])
     except Exception as e:
-        with lock:
-            state["error"] = f"Test alert failed: {e}"
+        set_error(f"Test alert failed: {e}")
     return redirect("/")
 
 
