@@ -13,17 +13,26 @@ Default order (Andy's layout):
   destination_notams      flagged NOTAMs, one line each
   departure_weather       METAR + TAF groups in the departure window
   departure_notams        flagged NOTAMs, one line each
-Problems (weather/NOTAMs/ATC unavailable) and the footer always follow.
+A "blank" entry in the list adds an empty line there (repeats and a
+blank at the top or bottom are dropped).
+Problems (weather/NOTAMs/ATC unavailable) and the footer always follow,
+after an empty line when the layout uses blanks.
 """
 import re
 from datetime import datetime, timezone
 
 from . import airports, notams, takeoff, weather
 
+BLANK = "blank"
 DEFAULT_LINES = [
-    "flight", "takeoff_alternate", "destination_alternate", "departure_atc",
-    "destination_atc", "departure_notams_yn", "destination_notams_yn",
-    "destination_weather", "destination_notams", "departure_weather", "departure_notams",
+    "flight", BLANK,
+    "takeoff_alternate", "destination_alternate", BLANK,
+    "departure_atc", "destination_atc", BLANK,
+    "departure_notams_yn", "destination_notams_yn", BLANK,
+    "destination_weather", BLANK,
+    "destination_notams", BLANK,
+    "departure_weather", BLANK,
+    "departure_notams",
 ]
 DEFAULTS = {
     "lines": DEFAULT_LINES,
@@ -273,14 +282,25 @@ def body(rep, cfg=None):
             parts.append(NotamSection(leg.origin, st, rep, m))
         elif name in LINES:
             parts.append(LINES[name](rep, m))
+        elif str(name).lower() in (BLANK, "", "-"):
+            parts.append([""])
     tail = [f"! {_cut(e, 200)}" for e in rep.get("errors") or []]
     if m.get("footer"):
         tail.append(m["footer"])
+    spaced = any(p == [""] for p in parts)
 
     def render():
         lines = []
         for p in parts:
-            lines += p.lines() if isinstance(p, NotamSection) else p
+            for ln in p.lines() if isinstance(p, NotamSection) else p:
+                # No blank at the top and never two in a row.
+                if ln == "" and (not lines or lines[-1] == ""):
+                    continue
+                lines.append(ln)
+        while lines and lines[-1] == "":
+            lines.pop()
+        if tail and spaced and lines:
+            lines.append("")
         return "\n".join(lines + tail)
 
     text, limit = render(), int(m["max_bytes"])

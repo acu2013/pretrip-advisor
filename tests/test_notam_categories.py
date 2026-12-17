@@ -258,3 +258,69 @@ def test_als_navaid_is_not_approach_lighting(text):
 @pytest.mark.parametrize("text", ["RWY 35 ALS U/S", "RWY 17R ALS OTS"])
 def test_real_als_outage_still_flagged(text):
     assert "approach_lighting" in cats(text)
+
+
+# Taxiway / apron items: never runway lighting or any runway/approach
+# category, even when they mention a runway or centerline lights.
+TAXIWAY_ITEMS = [
+    "TWY F CL LGT BTN TWY L AND TWY N U/S",           # HOU-SFO test flight
+    "TWY Q1 CL LGT BTN TWY A AND TWY B U/S",
+    "TWY A BTN RWY 10R AND TWY B CLSD",
+    "TWY A BTN RWY 10R AND TWY B CL LGT U/S",
+    "TWY B EDGE LGT OTS",
+    "TWY C TDZ LGT U/S",                              # nonsense, but still a taxiway
+    "TWY D FICON WET",
+    "TWYS E, F CL LGT U/S",
+    "TAXIWAY G CENTERLINE LIGHTS OUT OF SERVICE",
+    "APRON EDGE LGT U/S",
+    "RAMP 3 CLSD",
+    "!SFO 12/345 SFO TWY F CL LGT BTN TWY L AND TWY N U/S",
+]
+
+
+@pytest.mark.parametrize("text", TAXIWAY_ITEMS)
+def test_taxiway_items_not_flagged(text):
+    assert cats(text) == []
+
+
+@pytest.mark.parametrize("text", TAXIWAY_ITEMS)
+def test_taxiway_items_only_taxiway_apron(text):
+    cfg = yaml.safe_load(yaml.safe_dump(CFG))
+    cfg["categories"]["taxiway_apron"]["severity"] = "info"
+    assert cats(text, cfg) in ([], ["taxiway_apron"])
+
+
+@pytest.mark.parametrize("text", [
+    "TWY F CL LGT BTN TWY L AND TWY N U/S",
+    "TWY Q1 CL LGT BTN TWY A AND TWY B U/S",
+    "TWY B EDGE LGT OTS",
+    "APRON EDGE LGT U/S",
+])
+def test_taxiway_lights_go_to_taxiway_apron(text):
+    cfg = yaml.safe_load(yaml.safe_dump(CFG))
+    cfg["categories"]["taxiway_apron"]["severity"] = "info"
+    assert cats(text, cfg) == ["taxiway_apron"]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("RWY 08L TDZ LGT U/S", ["runway_lighting"]),
+    ("RWY 27R CL LGT OTS", ["runway_lighting"]),
+    ("RWY 9 CL LGT BTN TWY A AND TWY B U/S", ["runway_lighting"]),
+    ("RWY 28L TDZ/CL LGT U/S", ["runway_lighting"]),
+    ("!SFO 12/345 SFO RWY 28L CL LGT U/S", ["runway_lighting"]),
+    ("RWY 10R/28L CLSD", ["runway_closure"]),
+])
+def test_runway_lights_still_match(text, expected):
+    assert cats(text) == expected
+
+
+def test_taxiway_items_without_config_uses_defaults():
+    # An older config.yaml with no notams.taxiway_items.
+    cfg = {k: v for k, v in CFG.items() if k != "taxiway_items"}
+    assert cats("TWY F CL LGT BTN TWY L AND TWY N U/S", cfg) == []
+    assert cats("RWY 27R CL LGT OTS", cfg) == ["runway_lighting"]
+
+
+def test_taxiway_items_can_be_turned_off():
+    cfg = dict(CFG, taxiway_items={"patterns": []})
+    assert cats("TWY F CL LGT BTN TWY L AND TWY N U/S", cfg) == ["runway_lighting"]

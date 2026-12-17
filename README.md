@@ -177,25 +177,35 @@ The alert is short and always in this order (change it under
 
 ```
 DL1736 ATL-RSW  Dep 17:09L/2209Z  Arr 19:09L/0009Z
+
 Takeoff Alternate Required: N
 Destination Alternate Required: Y (FM 172339Z-180309Z: ceiling 600 ft, vis 2 SM)
+
 Takeoff ATC Delays: Ground Delay Reason: WX / low ceilings; Avg: 45 minutes
 Destination ATC Delays: none
+
 Significant Departure NOTAMs: N
 Significant Destination NOTAMs: Y (1)
+
 RSW Weather:
  METAR KRSW 172053Z 09008KT 10SM SCT040 24/18 A3001
  TAF (ETA window): TAF KRSW 171720Z 1718/1824 09008KT P6SM SCT040 / FM172300 08005KT 2SM BR OVC006
+
 RSW NOTAMs:
  ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 06/24 CLSD
  (1 for closed rwy/airport not listed, see page)
+
 ATL Weather:
  METAR KATL 172052Z 27010KT 10SM BKN050 12/02 A3010
  TAF (dep window): TAF KATL 171720Z 1718/1824 27010KT P6SM BKN050
+
 ATL NOTAMs: none flagged
+
 Planning aid only. Verify with official sources.
 ```
 
+- Groups are separated by empty lines: `blank` entries in
+  `alerts.message.lines`. Remove them for a compact message, or move them.
 - Weather lines show the current METAR and only the TAF groups that touch
   the ETA window (destination) or the departure window (departure).
 - NOTAMs are the flagged ones in priority order, one line each, cut to
@@ -302,6 +312,12 @@ and a `severity`:
   list under the flagged ones; the alert only gives their count.
 - **off**: not checked.
 
+NOTAMs whose subject is a taxiway, taxilane, apron or ramp (text starting
+`TWY`, e.g. `TWY F CL LGT BTN TWY L AND TWY N U/S` or
+`TWY A BTN RWY 10R AND TWY B CLSD`) never match the runway and approach
+categories, even when they mention a runway or centerline lights; they only
+go to `taxiway_apron`. That list is `notams.taxiway_items` in `config.yaml`.
+
 Defaults:
 
 | Category | Severity | Catches |
@@ -324,7 +340,7 @@ Defaults:
 | `navaid_approach` | info | VOR/NDB/TACAN out |
 | `sid_star` | alert | SID/STAR not authorized/unusable, or altitude/speed restrictions changed (MOCA/MEA-only changes ignored) |
 | `gps` | info | GPS/GNSS unreliable or may not be available |
-| `taxiway_apron` | off | taxiway/apron/ramp closures (very common) |
+| `taxiway_apron` | off | taxiway/apron/ramp closures and lights out (very common) |
 | `obstacles` | off | cranes, towers and other obstacles (very common) |
 
 **approach_effect** links a category to the approach checks (Exemption

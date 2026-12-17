@@ -73,7 +73,12 @@ def test_sample_alert_line_order(rep):
     cfg = config.load()["alerts"]
     text = checks.alert_text(rep, cfg)
     print(alert_format.title(rep) + "\n" + text)  # pytest -s shows the sample
-    lines = text.splitlines()
+    # Groups separated by one empty line each (blank entries in config).
+    groups = [g.splitlines() for g in text.split("\n\n")]
+    assert len(groups) == 9 and all(g and all(ln.strip() for ln in g) for g in groups)
+    assert [g[0].split(" ")[0] for g in groups[1:]] == [
+        "Takeoff", "Takeoff", "Significant", "RSW", "RSW", "ATL", "ATL", "Planning"]
+    lines = [ln for ln in text.splitlines() if ln]
     loc = lambda dt: dt.astimezone(timezone(timedelta(hours=-5)))
     assert lines[0] == (f"DL1736 ATL-RSW  Dep {loc(DEP):%H:%M}L/{DEP:%H%M}Z  "
                         f"Arr {loc(ARR):%H:%M}L/{ARR:%H%M}Z")
@@ -104,6 +109,22 @@ def test_layout_is_configurable(rep):
     cfg = {"message": {"lines": ["flight", "destination_alternate"], "footer": ""}}
     text = checks.alert_text(rep, cfg)
     assert len(text.splitlines()) == 2 and "Destination Alternate Required: Y" in text
+
+
+def test_blank_lines_collapse(rep):
+    cfg = {"message": {"lines": ["blank", "flight", "blank", "blank", "takeoff_alternate",
+                                 "blank"], "footer": "F"}}
+    text = checks.alert_text(rep, cfg)
+    assert text.split("\n")[0].startswith("DL1736")
+    assert text.endswith("Takeoff Alternate Required: N\n\nF")
+    assert "\n\n\n" not in text
+    # No blanks in the layout: compact, footer right under the last line.
+    cfg = {"message": {"lines": ["flight", "takeoff_alternate"], "footer": "F"}}
+    assert "\n\n" not in checks.alert_text(rep, cfg)
+
+
+def test_default_layout_has_blanks(rep):
+    assert "\n\n" in checks.alert_text(rep, {})
 
 
 def test_long_notam_lists_trimmed_to_fit(rep):
