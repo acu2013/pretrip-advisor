@@ -18,7 +18,6 @@ from datetime import timedelta
 
 from . import airports, notams as notam_mod, rules, runways, weather
 
-RWY_RE = re.compile(r"\bRWY\s*0?(\d{1,2}[LRC]?)")
 
 
 def applies(leg, cfg):
@@ -53,7 +52,7 @@ def operational_runways(leg, raw_notams, start, end, cfg, ncfg):
     closed = set()
     for n in notam_mod.classify(raw_notams, None, ncfg, start=start, end=end):
         if "runway_closure" in n["categories"]:
-            closed |= {x.upper().lstrip("0") for x in RWY_RE.findall(n["text"].upper())}
+            closed |= notam_mod.runways(n["text"])
     open_rwys = [r for r in rwys if not set(r["ends"]) & closed]
     shut = [r["name"] for r in rwys if set(r["ends"]) & closed]
     if shut:
