@@ -508,7 +508,15 @@ sync, so you can check it against MiCrew. It shows:
   legs green, layover/hotel lines grey, and lines the parser did not
   understand or skipped (unknown airport, no `Rpt-` line before a leg, a
   flight line in an unexpected format) in red. Events with such lines are
-  outlined red and open, and the count is at the top of the page.
+  outlined red and open, and the count is at the top of the page;
+- when MiCrew exported the feed, read from the `This data imported on 16Dec
+  at 13:58 (GMT -06:00)` line (shown in Z near the top).
+
+Known harmless lines stay visible but grey, with the reason beside them: the
+MiCrew export time, the `TOTALS` header and pay lines such as
+`21:11TL 16:49BL 04:22CR00:00M/U` (any times, labels, tabs or spaces). For
+other harmless lines, add regexes to `schedule: ignore_lines:` in
+`config.yaml`, for example `ignore_lines: ["^\\s*CREW\\s*:"]`.
 
 If the first `Rpt-` time of a trip differs from the calendar event's start
 time, a grey note says so. The app always uses the `Rpt-` line (local time at

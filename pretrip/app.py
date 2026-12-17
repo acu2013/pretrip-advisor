@@ -35,7 +35,8 @@ def refresh_schedule(c):
     url = os.environ.get("FEED_URL")
     if not url:
         raise RuntimeError("FEED_URL not set (.env file, or the Unraid container settings)")
-    legs, events = schedule.parse_feed(schedule.fetch(url), c["schedule"]["deadhead_prefixes"])
+    legs, events = schedule.parse_feed(schedule.fetch(url), c["schedule"]["deadhead_prefixes"],
+                                       c["schedule"].get("ignore_lines") or [])
     with lock:
         state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None)
     problems = sum(len(e.problems) for e in events)
