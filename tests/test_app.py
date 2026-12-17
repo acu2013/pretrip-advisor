@@ -70,7 +70,7 @@ def test_all_notams_listed(client, monkeypatch):
         old = datetime.now(timezone.utc) - timedelta(days=30)
         return [n("12/001", "RWY 08L/26R CLSD"), n("12/002", "TWY B CLSD"),
                 n("12/004", "SVC ATIS U/S"), n("12/005", "AD AP CLSD TO V-22 VTOL"),
-                n("12/006", "AD AP CLSD"),
+                n("12/006", "AD AP CLSD EXC PPR"),   # partial: hides nothing
                 n("12/003", "SVC TWR CLSD", end=old)]   # ended: not listed
     monkeypatch.setattr(notams, "get", fake)
     soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
@@ -80,12 +80,32 @@ def test_all_notams_listed(client, monkeypatch):
     # Flagged on top in priority groups, info only inside a collapsed list.
     top = page.split("info NOTAM")[0]
     assert "[runway_closure] RWY 08L/26R CLSD" in top and "SVC ATIS" not in top
-    assert top.index("1. Airport closures") < top.index("[airport_closed] AD AP CLSD") \
-        < top.index("2. Runway closures") < top.index("RWY 08L/26R")
+    assert top.index("Airport closures") < top.index("[airport_closed] AD AP CLSD EXC PPR") \
+        < top.index("Runway closures") < top.index("RWY 08L/26R")
     assert "VTOL" not in top and "12/005 AD AP CLSD TO V-22 VTOL" in page
     assert "1 info NOTAM for DEN (not flagged)" in page
     assert "12/002 TWY B CLSD" in page and "12/003" not in page
     assert "All 5 ATL NOTAMs in effect around departure" in page
+
+
+def test_closed_runway_items_hidden_on_page(client, monkeypatch):
+    monkeypatch.setenv("NOTAM_PROVIDER", "nms")
+
+    def fake(icao):
+        def n(num, text):
+            return {"number": num, "text": text, "start": None, "end": None, "cancelled": False,
+                    "type": "N", "classification": "DOM"}
+        return [n("12/001", "RWY 08L/26R CLSD"), n("12/002", "NAV ILS RWY 08L U/S"),
+                n("12/003", "RWY 08L ALSF2 U/S"), n("12/004", "NAV ILS RWY 04R U/S")]
+    monkeypatch.setattr(notams, "get", fake)
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    page = client.get("/?all=1").get_data(as_text=True)
+    top = page.split("All 4 DEN NOTAMs")[0]
+    assert '<pre class="closed">[runway_closure] RWY 08L/26R CLSD' in top
+    assert "ILS RWY 04R" in top and "ILS RWY 08L" not in top and "ALSF2" not in top
+    assert "2 flagged NOTAMs for closed runways not shown here" in top
+    assert "12/002 NAV ILS RWY 08L U/S <span class=\"note\">(hidden: RWY 8L/26R closed)" in page
 
 
 def test_approach_table_on_page(client, monkeypatch):

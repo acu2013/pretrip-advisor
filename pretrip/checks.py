@@ -12,7 +12,7 @@ def check_leg(leg, cfg):
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
            "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off",
-           "notams_all": None, "notams_total": None, "origin_notams_all": None,
+           "notams_all": None, "notams_hidden": {}, "notams_total": None, "origin_notams_all": None,
            "notams_pulled": None, "notam_retry_at": None}
 
     try:
@@ -32,10 +32,15 @@ def check_leg(leg, cfg):
         try:
             raw_notams = notams.get(dest_icao)
             ncfg = cfg["notams"]
-            rep["notams"] = notams.classify(raw_notams, leg.arr, ncfg)
-            rep["notams_all"] = notams.active(
-                raw_notams, leg.arr - timedelta(minutes=ncfg["window_before_eta_minutes"]),
-                leg.arr + timedelta(minutes=ncfg["window_after_eta_minutes"]))
+            start = leg.arr - timedelta(minutes=ncfg["window_before_eta_minutes"])
+            end = leg.arr + timedelta(minutes=ncfg["window_after_eta_minutes"])
+            # NOTAMs for a runway (or airport) that is closed anyway are
+            # left out of the flagged list and the alert; they stay in the
+            # full list with a note. Approach checks below still see them.
+            rep["notams"], hidden = notams.hide_under_closures(
+                notams.classify(raw_notams, leg.arr, ncfg), start, end)
+            rep["notams_hidden"] = {h["text"]: h["hidden_by"] for h in hidden}
+            rep["notams_all"] = notams.active(raw_notams, start, end)
             rep["notams_total"] = len(raw_notams)
             rep["notam_status"] = "ok"
             rep["notams_pulled"] = notams.fetched_at(dest_icao) if notams.provider() == "nms" else None
@@ -189,11 +194,15 @@ def alert_text(rep):
         for n in flagged:  # already in priority order
             if n.get("group") and n["group"] != group:
                 group = n["group"]
-                lines.append(f" {n['priority']}. {group}")
-            lines.append(f"  [{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
+                lines.append(f" {group}")
+            mark = "\u26d4 CLOSED " if n.get("closure") else ""
+            lines.append(f"  {mark}[{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
                          f"{' '.join(n['text'].split())[:200]}")
         if info:
             lines.append(f"  (+{info} info NOTAM{'s' if info != 1 else ''}, see page)")
+    hidden = len(rep.get("notams_hidden") or {})
+    if hidden and rep.get("notams") is not None:
+        lines.append(f"  ({hidden} NOTAM{'s' if hidden != 1 else ''} for closed runways/airport not listed, see page)")
     when = notams.fetched_at(airports.icao(leg.dest)) if notams.provider() == "nms" else None
     if when and rep.get("notam_status") == "ok":
         lines.append(f"  (NOTAMs pulled {datetime.fromtimestamp(when, timezone.utc):%H%MZ})")

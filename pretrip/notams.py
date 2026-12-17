@@ -605,10 +605,84 @@ def classify(notams, eta, cfg, start=None, end=None):
             rank, label = priority_of(cats, groups)
             hits.append({"number": n["number"], "text": n["text"], "categories": cats,
                          "severity": min((sev[c] for c in cats), key=_RANK.get),
-                         "priority": rank, "group": label})
+                         "priority": rank, "group": label, "closure": is_closure(cats),
+                         "start": n["start"], "end": n["end"]})
     # Alerts before info; within each, by priority group (stable otherwise).
     hits.sort(key=lambda h: (_RANK[h["severity"]], h["priority"]))
     return hits
+
+
+def is_closure(cats):
+    """A runway or airport closure (shown bold red / with a marker). A
+    closure of the first or last part of a runway is a length change,
+    not a closure."""
+    return "airport_closed" in cats or ("runway_closure" in cats and "runway_length" not in cats)
+
+
+# Wording that makes a closure partial: only some aircraft or operations
+# ("CLSD TO ...", "EXC PPR"), part of the runway, or only certain hours.
+# Such a closure never hides other NOTAMs. Runway crossings and taxiing
+# don't matter for landing, so "EXC XNG" still counts as closed.
+PARTIAL_CLOSURE_RE = re.compile(
+    r"\bCLSD\s+TO\b|\bCLOSED\s+TO\b"
+    r"|\b(EXC|EXCEPT)\b(?!\s+(TO\s+)?(XNG|CROSSING|CROSS|TAX|TAXI|TAXIING|ACFT\s+XNG))"
+    r"|\b(FIRST|LAST|BTN|BETWEEN|PPR|WINGSPAN|WGT|WEIGHT|WIDTH|DLY|DAILY|SR|SS|NGT|NIGHT"
+    r"|MON|TUE|WED|THU|FRI|SAT|SUN|HR|HRS|HOURS)\b"
+    r"|\bFOR\s+(ARR|DEP|LDG|TKOF|TAKEOFF|LANDING|ARRIVALS?|DEPARTURES?|ACFT|TFC|TRAINING)\b"
+    r"|\b\d{4}\s*-\s*\d{4}\b")
+
+
+def _reciprocal(end):
+    """'8L' -> '26R', '36' -> '18', '9C' -> '27C'."""
+    m = re.fullmatch(r"(\d{1,2})([LRC]?)", end)
+    if not m:
+        return None
+    num = (int(m.group(1)) + 17) % 36 + 1
+    return f"{num}{ {'L': 'R', 'R': 'L'}.get(m.group(2), m.group(2)) }"
+
+
+def _covers(hit, start, end):
+    s, e = hit.get("start"), hit.get("end")
+    return (s is None or s <= start) and (e is None or e >= end)
+
+
+def hide_under_closures(hits, start, end):
+    """Hide flagged NOTAMs that don't matter because their runway, or the
+    whole airport, is closed for the entire window (start to end). Only
+    a plain closure counts ("RWY 08L/26R CLSD", "AD AP CLSD"): not one for
+    part of the runway, some aircraft or operations, or certain hours.
+    A NOTAM is hidden only if every runway it names is closed (either
+    end), so items for other runways, or naming no runway, stay. Display
+    only: the approach checks use classify() directly.
+    Returns (shown, hidden); each hidden hit gets "hidden_by", e.g.
+    "RWY 8L/26R closed"."""
+    def full(h):
+        return h.get("closure") and _covers(h, start, end) \
+            and not PARTIAL_CLOSURE_RE.search(h["text"].upper())
+
+    ad = next((h for h in hits if "airport_closed" in h["categories"] and full(h)), None)
+    closed = {}  # runway end -> label of the closure
+    for h in hits:
+        if "runway_closure" in h["categories"] and full(h):
+            ends = runways(h["text"])
+            ends |= {r for r in map(_reciprocal, ends) if r}
+            label = "RWY " + "/".join(sorted(ends, key=lambda e: (int(re.match(r"\d+", e).group()), e)))
+            for e in ends:
+                closed.setdefault(e, label + " closed")
+    shown, hidden = [], []
+    for h in hits:
+        if ad is not None and h is not ad and "airport_closed" not in h["categories"]:
+            hidden.append({**h, "hidden_by": "airport closed"})
+            continue
+        if h.get("closure") and full(h):
+            shown.append(h)  # the closures themselves always stay
+            continue
+        rw = runways(h["text"])
+        if rw and all(r in closed for r in rw):
+            hidden.append({**h, "hidden_by": " / ".join(sorted({closed[r] for r in rw}))})
+        else:
+            shown.append(h)
+    return shown, hidden
 
 
 def _one_line(text, limit=160):
