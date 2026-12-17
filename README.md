@@ -318,12 +318,25 @@ are never flagged (default: VTOL-only items such as "AD AP CLSD TO V-22
 VTOL", STOVL, tiltrotor). They still appear in the full list. The same
 patterns also hide matching FAA airport status (ATC) entries.
 
-**Priority order.** Flagged NOTAMs are listed under numbered headings, on
+**Priority order.** Flagged NOTAMs are listed under headings, on
 the page and in the alert, in the order of `notams.priority`: airport
 closures, runway closures, runway length changes, approach restrictions
 (ILS, approach/runway lights, RVR, navaids, GPS), SID/STAR restrictions,
 then everything else. Each group lists its categories; a NOTAM in several
-goes in its highest group.
+goes in its highest group. Only headings that have NOTAMs are shown.
+
+**Closures.** Runway and airport closures are bold red on the page and
+start with "⛔ CLOSED" in the alert. When a runway is closed for the whole
+window around ETA, other flagged NOTAMs for that runway (either end: a
+closure of 8L/26R covers 8L and 26R items) are left out of the flagged list
+and the alert, and marked "(hidden: RWY 8L/26R closed)" in the full list.
+A whole-airport closure hides all other flagged NOTAMs the same way. A NOTAM
+naming another runway too, or no runway, always stays. Partial closures
+hide nothing: part of the runway ("FIRST 1000FT CLSD"), some aircraft or
+operations ("CLSD TO ...", "EXC PPR", "FOR ARR"), or certain hours ("DLY",
+"0200-0400", days of the week); "EXC XNG" still counts as closed. This is
+display only: the alternate, Exemption 10332, takeoff alternate and
+Canadian checks see every NOTAM as before.
 
 A NOTAM's time window is its start and end. Time-of-day schedules in the
 text ("DLY 0400-1100") aren't read, so such a NOTAM shows for its whole

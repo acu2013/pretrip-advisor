@@ -104,5 +104,6 @@ def test_alert_text_grouped():
            "notams": run("RWY 4L/22R CLSD", "AD AP CLSD TO V-22 VTOL", "NAV ILS RWY 8L GP U/S")}
     text = checks.alert_text(rep)
     assert "VTOL" not in text
-    assert text.index("2. Runway closures") < text.index("RWY 4L/22R CLSD") \
-        < text.index("4. Approach restrictions") < text.index("ILS RWY 8L")
+    assert text.index(" Runway closures") < text.index("RWY 4L/22R CLSD") \
+        < text.index(" Approach restrictions") < text.index("ILS RWY 8L")
+    assert "2. " not in text and "4. " not in text
