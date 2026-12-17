@@ -439,6 +439,28 @@ alerts:
   # is flagged (alternate required, near mins, NOTAM hit, ATC delay).
   send: always
   include_deadheads: false
+  # Alert layout. Reorder or delete entries in `lines` to change the message.
+  # Line names: flight, takeoff_alternate, destination_alternate,
+  # departure_atc, destination_atc, departure_notams_yn,
+  # destination_notams_yn, destination_weather, destination_notams,
+  # departure_weather, departure_notams. Leaving the whole block out gives
+  # the defaults shown here.
+  message:
+    lines: [flight, takeoff_alternate, destination_alternate,
+            departure_atc, destination_atc,
+            departure_notams_yn, destination_notams_yn,
+            destination_weather, destination_notams,
+            departure_weather, departure_notams]
+    max_notams_per_airport: 6   # flagged NOTAMs listed per airport; rest "+N more, see page"
+    notam_chars: 140            # each NOTAM line cut to this many characters
+    atc_chars: 120              # each ATC delay entry cut to this
+    max_bytes: 3900             # ntfy limit is 4096; NOTAM lists are trimmed to fit
+    footer: "Planning aid only. Verify with official sources."
+    # ntfy priority (min, low, default, high, max) by headline status.
+    priority: {alternate_required: high, flagged: default, clear: default}
+    # Optional ntfy tags by headline status, e.g. {alternate_required: warning}.
+    # Tag names that are emoji shortcodes show as emoji in the app. Off by default.
+    tags: {}
 
 # Approaches used for Exemption 10332, the takeoff alternate and the
 # Canadian rule, per airport (3-letter code). Easier: edit them on the web

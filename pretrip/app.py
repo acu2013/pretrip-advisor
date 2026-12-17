@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
 
-from . import airports, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
+from . import airports, alert_format, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
 from . import notam_store, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -87,9 +87,9 @@ def loop():
                     with notams.scheduled():
                         rep = checks.check_leg(leg, c)
                     if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
-                        title = ("TEST " if leg.test_id is not None else "") + f"{leg.flight} {leg.origin}-{leg.dest}: " + (
-                            "; ".join(rep["flags"]) if rep["flags"] else "no flags")
-                        alerts.send(title, checks.alert_text(rep), a)
+                        prio, tags = alert_format.ntfy_extras(rep, a)
+                        alerts.send(alert_format.title(rep), checks.alert_text(rep, a), a,
+                                    priority=prio, tags=tags)
                         log.info("alert sent for %s", leg.key)
                     sent.add(leg.key)
         except Exception as e:  # never log the feed URL

@@ -217,7 +217,7 @@ def test_departure_notams_in_flags_and_alert(monkeypatch):
     rep = checks.check_leg(leg, c)
     assert "ATL NOTAMs: runway closure" in rep["flags"]
     text = checks.alert_text(rep)
-    assert "NOTAMs ATL (departure):" in text and "RWY 9L/27R CLSD" in text
+    assert "ATL NOTAMs:" in text and "Significant Departure NOTAMs: Y (1)" in text and "RWY 9L/27R CLSD" in text
     assert "AD AP CLSD" not in text.replace("RWY 9L/27R CLSD", "")
     c["notams"]["departure"]["enabled"] = False
     assert checks.check_leg(leg, c)["origin"] is None

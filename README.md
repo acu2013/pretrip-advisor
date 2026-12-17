@@ -172,6 +172,45 @@ commented.
 Each leg is alerted once (remembered in `data/alerts_sent.json`). Deadheads
 are not alerted unless `include_deadheads: true`.
 
+The alert is short and always in this order (change it under
+`alerts.message.lines` in `config.yaml`):
+
+```
+DL1736 ATL-RSW  Dep 17:09L/2209Z  Arr 19:09L/0009Z
+Takeoff Alternate Required: N
+Destination Alternate Required: Y (FM 172339Z-180309Z: ceiling 600 ft, vis 2 SM)
+Takeoff ATC Delays: Ground Delay Reason: WX / low ceilings; Avg: 45 minutes
+Destination ATC Delays: none
+Significant Departure NOTAMs: N
+Significant Destination NOTAMs: Y (1)
+RSW Weather:
+ METAR KRSW 172053Z 09008KT 10SM SCT040 24/18 A3001
+ TAF (ETA window): TAF KRSW 171720Z 1718/1824 09008KT P6SM SCT040 / FM172300 08005KT 2SM BR OVC006
+RSW NOTAMs:
+ ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 06/24 CLSD
+ (1 for closed rwy/airport not listed, see page)
+ATL Weather:
+ METAR KATL 172052Z 27010KT 10SM BKN050 12/02 A3010
+ TAF (dep window): TAF KATL 171720Z 1718/1824 27010KT P6SM BKN050
+ATL NOTAMs: none flagged
+Planning aid only. Verify with official sources.
+```
+
+- Weather lines show the current METAR and only the TAF groups that touch
+  the ETA window (destination) or the departure window (departure).
+- NOTAMs are the flagged ones in priority order, one line each, cut to
+  `notam_chars`. Past `max_notams_per_airport`, or when the message would
+  go over ntfy's 4096-byte limit (`max_bytes`), the rest become
+  "+N more, see page". Info NOTAMs and ones under a closed runway are
+  counted, not listed.
+- NOTAMs not pulled yet (rate limit) or unavailable show as `?` on the Y/N
+  lines and say so in the NOTAM section; other problems are listed with `!`
+  at the end.
+- The ntfy title is the flight plus only what needs a look, e.g.
+  `DL1736 ATL-RSW: DEST ALT REQ, NOTAMs RSW, ATC ATL` (or `no flags`).
+  ntfy priority is `high` when an alternate is required (`message.priority`);
+  `message.tags` can add ntfy tags per status (off by default).
+
 ### NOTAM API access
 
 The FAA is moving from the old NOTAM API (external-api.faa.gov, keys from

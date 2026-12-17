@@ -1,0 +1,339 @@
+"""The alert message (ntfy / Telegram): a short title, then one line per
+item in the order set by alerts.message.lines in config.yaml.
+
+Default order (Andy's layout):
+  flight                  flight, city pair, dep/arr local and Zulu
+  takeoff_alternate       Takeoff Alternate Required: Y/N
+  destination_alternate   Destination Alternate Required: Y/N
+  departure_atc           Takeoff ATC delays
+  destination_atc         Destination ATC delays
+  departure_notams_yn     Significant departure NOTAMs: Y/N
+  destination_notams_yn   Significant destination NOTAMs: Y/N
+  destination_weather     METAR + TAF groups in the ETA window
+  destination_notams      flagged NOTAMs, one line each
+  departure_weather       METAR + TAF groups in the departure window
+  departure_notams        flagged NOTAMs, one line each
+Problems (weather/NOTAMs/ATC unavailable) and the footer always follow.
+"""
+import re
+from datetime import datetime, timezone
+
+from . import airports, notams, takeoff, weather
+
+DEFAULT_LINES = [
+    "flight", "takeoff_alternate", "destination_alternate", "departure_atc",
+    "destination_atc", "departure_notams_yn", "destination_notams_yn",
+    "destination_weather", "destination_notams", "departure_weather", "departure_notams",
+]
+DEFAULTS = {
+    "lines": DEFAULT_LINES,
+    "max_notams_per_airport": 6,   # flagged NOTAMs listed per airport, rest "+N more"
+    "notam_chars": 140,            # each NOTAM is cut to this many characters
+    "atc_chars": 120,              # each ATC delay entry is cut to this
+    "max_bytes": 3900,             # ntfy limit is 4096; NOTAMs are trimmed to fit
+    "footer": "Planning aid only. Verify with official sources.",
+    # ntfy priority (min, low, default, high, max) by headline status.
+    "priority": {"alternate_required": "high", "flagged": "default", "clear": "default"},
+    # Optional ntfy tags by headline status, e.g. {alternate_required: "rotating_light"}
+    # (tag names that are emoji shortcodes show as emoji). Empty = no tags.
+    "tags": {},
+}
+CLOSED_MARK = "\u26d4 CLOSED "
+
+
+def settings(cfg):
+    m = dict(DEFAULTS)
+    m.update(((cfg or {}).get("message")) or {})
+    for k in ("priority", "tags"):
+        m[k] = dict(DEFAULTS[k], **(((cfg or {}).get("message") or {}).get(k) or {}))
+    return m
+
+
+def _cut(text, n):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:max(1, n - 3)].rstrip() + "..."
+
+
+def _reason(text):
+    """A TAF reason without its trailing '(alternate required)' etc."""
+    return re.sub(r" \((alternate required|near minimums)\)$", "", text or "")
+
+
+def _alert_notams(items):
+    return [n for n in items or [] if n.get("severity", "alert") == "alert"]
+
+
+# ----- one function per line ------------------------------------------------
+
+def _flight(rep, m):
+    leg = rep["leg"]
+    return [f"{leg.flight} {leg.origin}-{leg.dest}  "
+            f"Dep {leg.dep_local():%H:%M}L/{leg.dep:%H%M}Z  "
+            f"Arr {leg.arr_local():%H:%M}L/{leg.arr:%H%M}Z"]
+
+
+def _takeoff_yn(rep, m):
+    t = rep.get("takeoff")
+    if not t:
+        return ["Takeoff Alternate Required: not checked"]
+    st = t["status"]
+    if st == takeoff.REQUIRED:
+        why = _reason((t["reasons"] or [""])[0])
+        return ["Takeoff Alternate Required: Y" + (f" ({_cut(why, 90)})" if why else "")]
+    if st == takeoff.NEAR:
+        return ["Takeoff Alternate Required: N (near minimums)"]
+    if st == takeoff.UNKNOWN:
+        return ["Takeoff Alternate Required: ? (no forecast)"]
+    return ["Takeoff Alternate Required: N"]
+
+
+def _dest_yn(rep, m):
+    wx = rep.get("wx")
+    if not wx:
+        return ["Destination Alternate Required: ? (weather unavailable)"]
+    st, src = wx["status"], wx.get("source", "")
+    note = " (current METAR)" if "METAR" in src else ""
+    if st == weather.ALT:
+        rs = (rep.get("weather") or {}).get("reasons") or [""]
+        # The reason that made it "required" (a TAF group, thunderstorms or
+        # the Canadian rule), else the first one.
+        why = _reason(next((r for r in rs if r.endswith("alternate required)")
+                            or r == "Canadian rule: alternate required"), rs[0]))
+        if "METAR" in src:
+            why = ", ".join((rep.get("metar_check") or {}).get("reasons") or [])
+        return ["Destination Alternate Required: Y" + (f" ({_cut(why, 90)})" if why else note)]
+    if st == weather.EXEMPT:
+        return [f"Destination Alternate Required: N ({src})"]
+    if st == weather.NEAR:
+        return ["Destination Alternate Required: N (near minimums" + (", current METAR" if note else "") + ")"]
+    if st == weather.UNKNOWN:
+        return ["Destination Alternate Required: ? (no forecast for ETA yet)"]
+    return ["Destination Alternate Required: N"]
+
+
+def _atc(label, apt):
+    def f(rep, m):
+        if rep.get("atc_error"):
+            return [f"{label} ATC Delays: unavailable"]
+        if apt(rep) not in (rep.get("atc") or {}):
+            return [f"{label} ATC Delays: not checked"]
+        evs = rep["atc"][apt(rep)]
+        if not evs:
+            return [f"{label} ATC Delays: none"]
+        return [f"{label} ATC Delays: " + "; ".join(
+            _cut(f"{e['type']} {e['details']}", m["atc_chars"]) for e in evs)]
+    return f
+
+
+def _origin_state(rep):
+    """(status, flagged+info list, hidden) for the departure airport."""
+    o = rep.get("origin")
+    if not o:
+        return "off", None, {}
+    return o["status"], o.get("notams"), o.get("hidden") or {}
+
+
+def _dest_state(rep):
+    st = rep.get("notam_status")
+    if st is None:  # report built without a NOTAM check
+        st = "ok" if rep.get("notams") is not None else "off"
+    if st == "ok" and rep.get("notams") is None:
+        st = "off"
+    return st, rep.get("notams"), rep.get("notams_hidden") or {}
+
+
+def _yn(label, state):
+    def f(rep, m):
+        st, items, _ = state(rep)
+        if st == "pending":
+            return [f"Significant {label} NOTAMs: ? (not pulled yet, rate limit)"]
+        if st == "unavailable":
+            return [f"Significant {label} NOTAMs: ? (UNAVAILABLE)"]
+        if st != "ok":
+            return [f"Significant {label} NOTAMs: not checked"]
+        n = len(_alert_notams(items))
+        return [f"Significant {label} NOTAMs: " + (f"Y ({n})" if n else "N")]
+    return f
+
+
+def _taf_window(raw, periods):
+    """Raw TAF groups that overlap the window, joined with ' / '."""
+    segs = weather.taf_segments(raw, periods) or []
+    return " / ".join(s["text"] for s in segs if s["period"] and s["period"].get("in_window"))
+
+
+def _dest_wx(rep, m):
+    leg = rep["leg"]
+    out = [f"{leg.dest} Weather:"]
+    w = rep.get("weather")
+    if rep.get("metar"):
+        out.append(f" {rep['metar']}")
+    if not w:
+        out.append(" TAF: unavailable")
+    elif w.get("beyond_taf") or not rep.get("taf_raw"):
+        out.append(f" TAF: {_cut((w.get('reasons') or ['none'])[0], 110)}")
+    else:
+        groups = _taf_window(rep["taf_raw"], w.get("periods"))
+        if groups:
+            out.append(f" TAF (ETA window): {groups}")
+        else:  # couldn't split the TAF: say why it matters instead
+            out += [f" TAF: {_cut(r, 120)}" for r in w.get("reasons") or []] or [" TAF: OK in ETA window"]
+        if any(t.startswith("TAF remarks") for t in w.get("ts") or []):
+            out.append(" TS in TAF remarks")
+    if rep.get("wx_note"):
+        out.append(f" {rep['wx_note']}")
+    return out
+
+
+def _dep_wx(rep, m):
+    leg = rep["leg"]
+    t = rep.get("takeoff")
+    if not t:
+        return [f"{leg.origin} Weather: not checked (takeoff alternate check off)"]
+    out = [f"{leg.origin} Weather:"]
+    if t.get("metar"):
+        out.append(f" {t['metar']}")
+    groups = _taf_window(t.get("taf_raw"), t.get("taf_periods"))
+    if groups:
+        out.append(f" TAF (dep window): {groups}")
+    elif not t.get("taf_raw"):
+        out.append(" TAF: none")
+    return out
+
+
+class NotamSection:
+    """Flagged NOTAM one-liners for one airport; `keep` can be lowered to
+    make the message fit, the rest become '+N more, see page'."""
+
+    def __init__(self, label, state, rep, m, pulled=None):
+        self.label, self.m = label, m
+        self.st, items, hidden = state
+        self.flagged = _alert_notams(items)
+        self.info = len(items or []) - len(self.flagged)
+        self.hidden = len(hidden)
+        self.pulled = pulled
+        self.keep = min(len(self.flagged), int(m["max_notams_per_airport"]))
+
+    def lines(self):
+        if self.st == "pending":
+            return [f"{self.label} NOTAMs: NOT PULLED YET (rate limit), see page"]
+        if self.st == "unavailable":
+            return [f"{self.label} NOTAMs: UNAVAILABLE"]
+        if self.st != "ok":
+            return [f"{self.label} NOTAMs: not checked"]
+        head = f"{self.label} NOTAMs" + (f" (pulled {self.pulled})" if self.pulled else "") + ":"
+        out = [head + ("" if self.flagged else " none flagged")]
+        for n in self.flagged[:self.keep]:  # already in priority order
+            mark = CLOSED_MARK if n.get("closure") else ""
+            cats = ", ".join(c.replace("_", " ") for c in n["categories"])
+            out.append(f" {mark}[{cats}] {_cut(n['text'], self.m['notam_chars'])}")
+        more = len(self.flagged) - self.keep
+        extra = []
+        if more:
+            extra.append(f"+{more} more")
+        if self.info:
+            extra.append(f"+{self.info} info")
+        if self.hidden:
+            extra.append(f"{self.hidden} for closed rwy/airport not listed")
+        if extra:
+            out.append(f" ({', '.join(extra)}, see page)")
+        return out
+
+
+def _pulled(icao):
+    when = notams.fetched_at(icao) if notams.provider() == "nms" else None
+    return f"{datetime.fromtimestamp(when, timezone.utc):%H%MZ}" if when else None
+
+
+LINES = {
+    "flight": _flight,
+    "takeoff_alternate": _takeoff_yn,
+    "destination_alternate": _dest_yn,
+    "departure_atc": _atc("Takeoff", lambda r: r["leg"].origin),
+    "destination_atc": _atc("Destination", lambda r: r["leg"].dest),
+    "departure_notams_yn": _yn("Departure", _origin_state),
+    "destination_notams_yn": _yn("Destination", _dest_state),
+    "destination_weather": _dest_wx,
+    "departure_weather": _dep_wx,
+}
+
+
+def body(rep, cfg=None):
+    """The alert text. cfg is the `alerts` section of config.yaml."""
+    m = settings(cfg)
+    leg = rep["leg"]
+    parts = []   # each: list of lines, or a NotamSection
+    for name in m["lines"] or DEFAULT_LINES:
+        if name == "destination_notams":
+            st = _dest_state(rep)
+            parts.append(NotamSection(leg.dest, st, rep, m,
+                                      _pulled(airports.icao(leg.dest)) if st[0] == "ok" else None))
+        elif name == "departure_notams":
+            st = _origin_state(rep)
+            parts.append(NotamSection(leg.origin, st, rep, m))
+        elif name in LINES:
+            parts.append(LINES[name](rep, m))
+    tail = [f"! {_cut(e, 200)}" for e in rep.get("errors") or []]
+    if m.get("footer"):
+        tail.append(m["footer"])
+
+    def render():
+        lines = []
+        for p in parts:
+            lines += p.lines() if isinstance(p, NotamSection) else p
+        return "\n".join(lines + tail)
+
+    text, limit = render(), int(m["max_bytes"])
+    sections = [p for p in parts if isinstance(p, NotamSection)]
+    # Too long: drop NOTAMs from the end of the longest list until it fits.
+    while len(text.encode("utf-8")) > limit:
+        s = max(sections, key=lambda s: s.keep, default=None)
+        if not s or s.keep == 0:
+            break
+        s.keep -= 1
+        text = render()
+    if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
+        cut = text.encode("utf-8")[:limit - 30].decode("utf-8", "ignore")
+        text = cut.rsplit("\n", 1)[0] + "\n(truncated, see page)"
+    return text
+
+
+def status(rep):
+    """alternate_required, flagged or clear: drives ntfy priority/tags."""
+    if (rep.get("wx") or {}).get("status") == weather.ALT or \
+            (rep.get("takeoff") or {}).get("status") == takeoff.REQUIRED:
+        return "alternate_required"
+    return "flagged" if rep.get("flags") or rep.get("errors") else "clear"
+
+
+def title(rep):
+    """Short headline: flight, city pair, and only what needs a look."""
+    leg = rep["leg"]
+    bits = []
+    t, wx = rep.get("takeoff") or {}, rep.get("wx") or {}
+    if t.get("status") == takeoff.REQUIRED:
+        bits.append("T/O ALT REQ")
+    elif t.get("status") == takeoff.NEAR:
+        bits.append("T/O near mins")
+    if wx.get("status") == weather.ALT:
+        bits.append("DEST ALT REQ")
+    elif wx.get("status") == weather.NEAR:
+        bits.append("DEST near mins")
+    if _alert_notams((rep.get("origin") or {}).get("notams")):
+        bits.append(f"NOTAMs {leg.origin}")
+    if _alert_notams(rep.get("notams")):
+        bits.append(f"NOTAMs {leg.dest}")
+    for apt, evs in (rep.get("atc") or {}).items():
+        if evs:
+            bits.append(f"ATC {apt}")
+    if rep.get("errors"):
+        bits.append("check page")
+    prefix = "TEST " if getattr(leg, "test_id", None) is not None else ""
+    return f"{prefix}{leg.flight} {leg.origin}-{leg.dest}: " + (", ".join(bits) or "no flags")
+
+
+def ntfy_extras(rep, cfg=None):
+    """(priority, tags) for the ntfy headers; None to leave out."""
+    m = settings(cfg)
+    st = status(rep)
+    return m["priority"].get(st) or None, m["tags"].get(st) or None

@@ -128,5 +128,5 @@ def test_alert_text():
     text = checks.alert_text(rep)
     assert "\u26d4 CLOSED [runway closure] RWY 08L/26R CLSD" in text
     assert "ILS RWY 08L" not in text and "ALSF2 U/S" in text   # 08R ALS stays
-    assert "5 NOTAMs for closed runways/airport not listed" in text
+    assert "5 for closed rwy/airport not listed" in text
     assert "1. " not in text and "2. " not in text

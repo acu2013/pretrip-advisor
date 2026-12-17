@@ -73,6 +73,7 @@ def check_leg(leg, cfg):
             rep["atc"][leg.dest] = atc.for_airport(events, leg.dest, ignore)
     except Exception as e:
         log.warning("NAS status check failed: %s", e)
+        rep["atc_error"] = True
         rep["errors"].append(f"ATC status unavailable: {e}")
 
     try:
@@ -158,6 +159,7 @@ def check_takeoff(leg, cfg):
         out["notes"].append(note)
     out["notam_retry_at"] = pending_at
     out["metar"] = weather.metar_summary(metar)
+    out["taf_raw"] = (taf or {}).get("rawTAF")
     return out
 
 
@@ -193,82 +195,7 @@ def headline(rep, leg, cfg, now=None):
     return best, f"Current METAR is worse ({m['status'].lower()}), but ETA is still hours away"
 
 
-def notam_lines(label, flagged_and_info, hidden):
-    """Alert text for one airport's classified NOTAMs: flagged ones under
-    their priority headings, then counts of info and hidden ones."""
-    lines = []
-    flagged = [n for n in flagged_and_info or [] if n.get("severity", "alert") == "alert"]
-    info = len(flagged_and_info or []) - len(flagged)
-    if flagged_and_info:
-        lines.append(f"NOTAMs {label}:" + ("" if flagged else " none flagged"))
-    group = None
-    for n in flagged:  # already in priority order
-        if n.get("group") and n["group"] != group:
-            group = n["group"]
-            lines.append(f" {group}")
-        mark = "\u26d4 CLOSED " if n.get("closure") else ""
-        lines.append(f"  {mark}[{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
-                     f"{' '.join(n['text'].split())[:200]}")
-    if info:
-        lines.append(f"  (+{info} info NOTAM{'s' if info != 1 else ''}, see page)")
-    hidden = len(hidden or {})
-    if hidden:
-        lines.append(f"  ({hidden} NOTAM{'s' if hidden != 1 else ''} for closed runways/airport not listed, see page)")
-    return lines
-
-
-def alert_text(rep):
-    leg = rep["leg"]
-    lines = [f"{leg.flight} {leg.origin}-{leg.dest} dep {leg.dep_local():%H:%M} local "
-             f"({leg.dep:%H%MZ}), ETA {leg.arr_local():%H:%M} local"]
-    w = rep["weather"]
-    if w:
-        lines.append(f"WX {leg.dest}: {rep['wx']['status']} ({rep['wx']['source']})")
-        lines += [f"  TAF: {r}" for r in w["reasons"]]
-        if rep["wx_note"]:
-            lines.append(f"  {rep['wx_note']}")
-        if w.get("canada"):
-            fails = [t for res, t in w["canada"]["tests"] if res == "FAIL"]
-            lines += [f"  Canada: {t}" for t in fails]
-        for label, tests in (w.get("exemption_tests") or {}).items():
-            fails = [t for res, t in tests if res != "PASS"]
-            if w.get("exemption") and w["exemption"]["label"].endswith(label):
-                lines.append(f"  Exemption 10332 {label} applies" +
-                             (f" ({'; '.join(fails)})" if fails else ""))
-                break
-            lines.append(f"  Exemption 10332 {label} no: {'; '.join(fails)}")
-    if rep["metar"]:
-        mc = rep["metar_check"]
-        lines.append(f"  Now (METAR): {mc['status'] + ' ' + ', '.join(mc['reasons']) if mc else ''}")
-        lines.append(f"  {rep['metar']}")
-    t = rep.get("takeoff")
-    if t:
-        lines.append(f"Takeoff alt {leg.origin}: {t['status']} (mins: {t['minimums']})")
-        lines += [f"  {r}" for r in t["reasons"] + t["notes"]]
-    o = rep.get("origin")
-    if o:
-        if o["status"] == "unavailable":
-            lines.append(f"NOTAMs {leg.origin} (departure): UNAVAILABLE (see below)")
-        elif o["status"] == "pending":
-            lines.append(f"NOTAMs {leg.origin} (departure): NOT PULLED YET (rate limit), check the page")
-        else:
-            lines += notam_lines(f"{leg.origin} (departure)", o["notams"], o["hidden"])
-    if rep.get("notam_status") == "unavailable":
-        lines.append(f"NOTAMs {leg.dest}: UNAVAILABLE (see below)")
-    elif rep.get("notam_status") == "pending":
-        lines.append(f"NOTAMs {leg.dest}: NOT PULLED YET (rate limit), check the page")
-    elif rep["notams"] is None:
-        lines.append("NOTAMs: not checked")
-    else:
-        lines += notam_lines(leg.dest, rep["notams"], rep.get("notams_hidden"))
-    when = notams.fetched_at(airports.icao(leg.dest)) if notams.provider() == "nms" else None
-    if when and rep.get("notam_status") == "ok":
-        lines.append(f"  (NOTAMs pulled {datetime.fromtimestamp(when, timezone.utc):%H%MZ})")
-    for apt, evs in rep["atc"].items():
-        for e in evs:
-            lines.append(f"ATC {apt}: {e['type']} {e['details']}")
-    if not any(rep["atc"].values()) and rep["atc"]:
-        lines.append("ATC: no delays reported")
-    lines += [f"! {e}" for e in rep["errors"]]
-    lines.append("Planning aid only. Verify with official sources.")
-    return "\n".join(lines)
+def alert_text(rep, alert_cfg=None):
+    """The alert message body; layout in alerts.message (see alert_format)."""
+    from . import alert_format
+    return alert_format.body(rep, alert_cfg)

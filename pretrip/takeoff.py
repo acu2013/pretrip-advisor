@@ -94,6 +94,7 @@ def check(leg, taf, metar, approaches, raw_notams, cfg, now=None):
     if not tcfg.get("thunderstorms_require", False):
         c["thunderstorms"] = dict(c.get("thunderstorms") or {}, require_alternate=False)
     t = weather.evaluate_taf(taf, leg.dep, c)
+    out["taf_periods"] = t.get("periods")
     out["status"] = _MAP[t["status"]]
     out["reasons"] += [f"TAF: {r}" for r in t["reasons"]]
     if t.get("ts"):
