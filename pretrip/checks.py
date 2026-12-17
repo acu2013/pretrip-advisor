@@ -1,6 +1,6 @@
 """Run all checks for one leg and build a report."""
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import airports, atc, notams, rules, takeoff, weather
 
@@ -11,7 +11,8 @@ def check_leg(leg, cfg):
     dest_icao = airports.icao(leg.dest)
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
-           "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off"}
+           "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off",
+           "notams_all": None, "notams_total": None, "origin_notams_all": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -29,7 +30,12 @@ def check_leg(leg, cfg):
     if notams.provider() != "none":
         try:
             raw_notams = notams.get(dest_icao)
-            rep["notams"] = notams.classify(raw_notams, leg.arr, cfg["notams"])
+            ncfg = cfg["notams"]
+            rep["notams"] = notams.classify(raw_notams, leg.arr, ncfg)
+            rep["notams_all"] = notams.active(
+                raw_notams, leg.arr - timedelta(minutes=ncfg["window_before_eta_minutes"]),
+                leg.arr + timedelta(minutes=ncfg["window_after_eta_minutes"]))
+            rep["notams_total"] = len(raw_notams)
             rep["notam_status"] = "ok"
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
@@ -86,6 +92,11 @@ def check_takeoff(leg, cfg):
             log.warning("NOTAM check failed for %s: %s", icao, e)
             note = f"NOTAMs unavailable for {leg.origin}: {e}"
     out = takeoff.check(leg, taf, metar, cfg.get("approaches") or {}, raw, cfg)
+    if raw is not None:
+        tcfg = cfg["takeoff_alternate"]
+        out["notams_all"] = notams.active(
+            raw, leg.dep - timedelta(minutes=tcfg["window_before_departure_minutes"]),
+            leg.dep + timedelta(minutes=tcfg["window_after_departure_minutes"]))
     if note:
         out["notes"].append(note)
     out["metar"] = weather.metar_summary(metar)

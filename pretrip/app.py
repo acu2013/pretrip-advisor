@@ -145,6 +145,10 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
   <pre>{{ r.taf_raw }}</pre>{% endif %}
   <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
   {% for n in r.notams or [] %}<pre{% if n.severity == 'info' %} class="info"{% endif %}>{% if n.severity == 'info' %}info {% endif %}[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% if r.notams_all is not none %}<details><summary class="note">All {{ r.notams_all|length }} {{ l.dest }} NOTAMs in effect around ETA ({{ r.notams_total }} on file; the ones above match a category)</summary>
+  {% for n in r.notams_all %}<pre>{{ n.number }} {{ n.text }}</pre>{% endfor %}</details>{% endif %}
+  {% if r.takeoff and r.takeoff.notams_all is defined %}<details><summary class="note">All {{ r.takeoff.notams_all|length }} {{ l.origin }} NOTAMs in effect around departure</summary>
+  {% for n in r.takeoff.notams_all %}<pre>{{ n.number }} {{ n.text }}</pre>{% endfor %}</details>{% endif %}
   {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
     {% if not evs %}no delays reported{% endif %}
     {% for e in evs %}<div class="warn">{{ e.type }}: {{ e.details }}</div>{% endfor %}</div>{% endfor %}

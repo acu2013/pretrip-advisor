@@ -270,6 +270,14 @@ Defaults:
 - `out`: the approach is not counted. ILS outages and runway closures are
   always `out`.
 
+**What the page shows.** Under each leg, the NOTAMs listed are only the
+destination NOTAMs that match a category (not set to off) and are in effect
+from `window_before_eta_minutes` before to `window_after_eta_minutes` after
+ETA. Cancelled NOTAMs, their NOTAMC records and, for US airports, the
+international copies of domestic NOTAMs are dropped first. Below that, two
+collapsed lists show **every** NOTAM in effect around ETA at the destination
+and around departure at the origin, matched or not, so nothing is hidden.
+
 A NOTAM's time window is its start and end. Time-of-day schedules in the
 text ("DLY 0400-1100") aren't read, so such a NOTAM shows for its whole
 period. Edge lights, PAPI/VASI and REIL are not matched.

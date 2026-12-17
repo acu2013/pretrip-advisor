@@ -58,3 +58,22 @@ def test_beyond_taf_message(client):
     assert "No forecast available yet" in page
     assert "Latest TAF (ends before your ETA" in page
     assert "Current conditions (METAR now" in page
+
+
+def test_all_notams_listed(client, monkeypatch):
+    monkeypatch.setenv("NOTAM_PROVIDER", "nms")
+
+    def fake(icao):
+        def n(num, text, start=None, end=None):
+            return {"number": num, "text": text, "start": start, "end": end, "cancelled": False,
+                    "type": "N", "classification": "DOM"}
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        return [n("12/001", "RWY 08L/26R CLSD"), n("12/002", "TWY B CLSD"),
+                n("12/003", "SVC TWR CLSD", end=old)]   # ended: not listed
+    monkeypatch.setattr(notams, "get", fake)
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    page = client.get("/?all=1").get_data(as_text=True)
+    assert "All 2 DEN NOTAMs in effect around ETA (3 on file" in page
+    assert "12/002 TWY B CLSD" in page and "12/003" not in page
+    assert "All 2 ATL NOTAMs in effect around departure" in page
