@@ -10,8 +10,11 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
   against alternate-required thresholds (default 1-2-3 rule: ceiling below
   2000 ft or visibility below 3 SM from 1 hour before to 1 hour after ETA),
   plus a "near minimums" buffer.
-- **Destination NOTAMs** from the FAA, filtered to runway closures,
-  ILS/glideslope out of service, and degraded runway condition codes.
+- **Destination NOTAMs** from the FAA, sorted into categories (see
+  [NOTAM categories](#notam-categories)): runway closures, ILS/glideslope
+  out, degraded runway condition codes, approach/TDZ/centerline lights and
+  RVR out, shortened runways, fuel, de-icing and ARFF, airport closures, and
+  more as info.
 - **ATC delays** (ground stops, ground delay programs, arrival/departure
   delays, closures) at both airports, from the FAA NAS Status feed. This is
   the current picture, not a forecast.
@@ -140,7 +143,7 @@ run `docker build -t pretrip-advisor:latest <folder>`, and set Repository to
 
 **All tuning lives in [`config.yaml`](config.yaml)**: alternate-required
 ceiling and visibility, the ETA window, near-minimums buffer, how TEMPO and
-PROB groups count, NOTAM filter patterns, the RWYCC flag level, which
+PROB groups count, NOTAM categories and their severity, the RWYCC flag level, which
 airports get ATC checks, and alert lead time and channel. Each setting is
 commented.
 
@@ -219,6 +222,61 @@ count; departure NOTAMs feed the takeoff alternate approach check. If the
 API can't be reached, the leg shows **NOTAMs unavailable** with the reason,
 the alert says so, and the `require_notam_check` settings decide whether the
 exemption and Canadian rule can still be used.
+
+### NOTAM categories
+
+Every category is in `config.yaml` under `notams.categories`, with its
+regular expressions (`patterns`), patterns that cancel a match (`exclude`)
+and a `severity`:
+
+- **alert**: shown, listed in the leg's flags, and counts as an issue for
+  `alerts.send: issues`.
+- **info**: shown on the page and in the alert text (marked "info"), but not
+  a flag.
+- **off**: not checked.
+
+Defaults:
+
+| Category | Severity | Catches |
+|---|---|---|
+| `runway_closure` | alert | `RWY 16L/34R CLSD` (not taxiways "BTN RWY 9 AND TWY C", not chart amendments) |
+| `ils_out` | alert | ILS, LOC or GS/GP out (not DME or marker-only outages) |
+| `runway_condition` | alert | FICON/RWYCC at or below `rwycc_flag_at_or_below` |
+| `braking_action` | alert | BA POOR / NIL / MEDIUM TO POOR |
+| `approach_lighting` | alert, warn | ALS, ALSF2, MALSR, SSALR, ODALS out; ALSF2 "OPR AS SSALR" |
+| `runway_lighting` | alert, warn | TDZ or centerline lights out |
+| `rvr_out` | alert, warn | RVR / RVRT / RVRM / RVRR out |
+| `runway_length` | alert | displaced/relocated threshold, TORA/TODA/ASDA/LDA distances, "FIRST 1000FT CLSD", length changed |
+| `fuel` | alert | fuel not available or limited (avgas-only ignored) |
+| `deicing` | alert | de-icing / de-ice pad not available or closed |
+| `arff` | alert | any ARFF NOTAM (index reduced or not available) |
+| `airport_closed` | alert | `AD AP CLSD` (GA-only closures ignored) |
+| `airport_hours` | info | operating hours changed, curfew |
+| `tower_atis` | info | tower closed, ATIS out (not lit-obstacle towers) |
+| `navaid_approach` | info | VOR/NDB/TACAN out, FDC "PROCEDURE NA" |
+| `sid_star` | info | FDC STAR / SID / DP / takeoff minimums NOTAMs |
+| `gps` | info | GPS/GNSS unreliable or may not be available |
+| `taxiway_apron` | off | taxiway/apron/ramp closures (very common) |
+| `obstacles` | off | cranes, towers and other obstacles (very common) |
+
+**approach_effect** links a category to the approach checks (Exemption
+10332, takeoff alternate, Canadian rule):
+
+- `warn` (approach lights, TDZ/CL lights, RVR): when the NOTAM is on the
+  approach's runway (or names no runway), the check shows a WARN line saying
+  the minimums may be higher and to check the chart. The approach is still
+  counted, because how much the minimums rise depends on the chart, and the
+  app has no chart data. Set it to `out` to treat it like an ILS outage.
+- `out`: the approach is not counted. ILS outages and runway closures are
+  always `out`.
+
+A NOTAM's time window is its start and end. Time-of-day schedules in the
+text ("DLY 0400-1100") aren't read, so such a NOTAM shows for its whole
+period. Edge lights, PAPI/VASI and REIL are not matched.
+
+To see what would be flagged at an airport right now, run
+`python -m pretrip.notams KATL` in the container console; it lists each
+match with its severity and categories.
 
 ## Ops-spec rules
 

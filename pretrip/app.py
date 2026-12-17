@@ -85,7 +85,7 @@ body{font-family:system-ui,sans-serif;margin:1rem;max-width:960px;color:#222}
 .leg{border:1px solid #ccc;border-radius:8px;padding:.75rem;margin:.75rem 0}
 .dh{opacity:.6}
 .badge{display:inline-block;padding:.1rem .5rem;border-radius:4px;font-weight:600;font-size:.85rem}
-.OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}.EXM{background:#cfe3fa}.PASS{color:#1a6b1a}.FAIL{color:#a40000}.WARN{color:#8a6d00}
+.OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}.EXM{background:#cfe3fa}.PASS{color:#1a6b1a}.FAIL{color:#a40000}.WARN{color:#8a6d00}pre.info{color:#555}
 pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
 </style></head><body>
@@ -144,7 +144,7 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
   {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
   <pre>{{ r.taf_raw }}</pre>{% endif %}
   <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
-  {% for n in r.notams or [] %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% for n in r.notams or [] %}<pre{% if n.severity == 'info' %} class="info"{% endif %}>{% if n.severity == 'info' %}info {% endif %}[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
   {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
     {% if not evs %}no delays reported{% endif %}
     {% for e in evs %}<div class="warn">{{ e.type }}: {{ e.details }}</div>{% endfor %}</div>{% endfor %}

@@ -30,26 +30,58 @@ def thunderstorm_reasons(rep, cfg):
     return out
 
 
+def _effects(ncfg):
+    """Category name -> approach_effect ("out", "warn" or "none")."""
+    eff = {c["name"]: c["approach_effect"] for c in notam_mod.categories(ncfg)}
+    for name in ("ils_out", "runway_closure"):
+        if name in eff and eff[name] == "none":
+            eff[name] = "out"
+    return eff
+
+
 def approach_outages(approach, raw_notams, start, end, ncfg):
     """NOTAMs that take this approach out, and NOTAMs we can't match.
-    Returns (affecting, unclear) lists of NOTAM texts."""
+    Returns (affecting, unclear) lists of NOTAM texts. Runway closures, ILS
+    outages and any category with approach_effect: out count."""
     affecting, unclear = [], []
     if raw_notams is None:
         return affecting, unclear
+    eff = _effects(ncfg)
+    out_cats = {n for n, e in eff.items() if e == "out"}
     hits = notam_mod.classify(raw_notams, None, ncfg, start=start, end=end)
     rwy = _rwy(approach.get("runway"))
     for n in hits:
-        cats = set(n["categories"]) & {"ils_out", "runway_closure"}
+        cats = set(n["categories"]) & out_cats
         if not cats:
             continue
         rwys = notam_mod.runways(n["text"])
         if rwy and rwy in rwys:
             affecting.append(n["text"])
-        elif "ils_out" in cats and (not rwys or not rwy):
-            # An ILS NOTAM we can't tie to a runway, or an approach with no
+        elif cats - {"runway_closure"} and (not rwys or not rwy):
+            # An outage NOTAM we can't tie to a runway, or an approach with no
             # runway listed: can't tell, so don't rely on the approach.
             unclear.append(n["text"])
     return affecting, unclear
+
+
+def approach_warnings(approach, raw_notams, start, end, ncfg):
+    """NOTAMs in categories with approach_effect: warn (approach lights,
+    RVR, TDZ/centerline lights) on this approach's runway, or naming no
+    runway. These can raise the minimums but don't take the approach out."""
+    if raw_notams is None:
+        return []
+    warn_cats = {n for n, e in _effects(ncfg).items() if e == "warn"}
+    if not warn_cats:
+        return []
+    rwy = _rwy(approach.get("runway"))
+    out = []
+    for n in notam_mod.classify(raw_notams, None, ncfg, start=start, end=end):
+        if not set(n["categories"]) & warn_cats:
+            continue
+        rwys = notam_mod.runways(n["text"])
+        if not rwys or not rwy or rwy in rwys:
+            out.append(n["text"])
+    return out
 
 
 def check_exemption(kind, rep, leg, cfg, approaches, raw_notams, ncfg):
@@ -112,6 +144,10 @@ def check_exemption(kind, rep, leg, cfg, approaches, raw_notams, ncfg):
     ok &= test(usable is not None,
                f"Operational {want} approach: {usable['name']}" if usable
                else f"No operational {want} approach")
+    if usable:
+        for text in approach_warnings(usable, raw_notams, start, end, ncfg)[:3]:
+            tests.append(("WARN", f"{usable['name']}: lighting/RVR NOTAM may raise "
+                                  f"minimums, check the chart: {' '.join(text.split())[:120]}"))
     return bool(ok), tests
 
 

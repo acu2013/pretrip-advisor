@@ -67,6 +67,10 @@ def minimums(leg, approaches, raw_notams, tcfg, wcfg, ncfg):
         return a["vis_sm"] if a.get("vis_sm") is not None else rvr_to_sm(a["rvr_ft"], tcfg["rvr_to_sm"])
 
     best = min(usable, key=lambda a: (vis(a), a["da_ft"]))
+    if raw_notams is not None:
+        for text in rules.approach_warnings(best, raw_notams, start, end, ncfg)[:3]:
+            notes.append(f"{best['name']}: lighting/RVR NOTAM may raise minimums, "
+                         f"check the chart: {' '.join(text.split())[:120]}")
     mins = f"RVR {best['rvr_ft']}" if best.get("rvr_ft") else f"{best['vis_sm']:g} SM"
     return best["da_ft"], vis(best), f"{best['name']} ({best['da_ft']} ft / {mins})", notes
 

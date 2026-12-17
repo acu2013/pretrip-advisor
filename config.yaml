@@ -122,32 +122,175 @@ notams:
   # Only NOTAMs active within this window around ETA are shown.
   window_before_eta_minutes: 60
   window_after_eta_minutes: 60
-  # Each category is a list of regular expressions matched against the
-  # NOTAM text (upper case). A NOTAM is shown if any pattern matches.
+  # Each category has:
+  #   severity: alert = shown, flagged, and sends the alert when
+  #                     alerts.send is "issues"
+  #             info  = shown on the page and in the alert text only
+  #             off   = not checked
+  #   approach_effect (optional):
+  #             out  = a matching NOTAM on an approach's runway takes that
+  #                    approach out (Exemption 10332, takeoff alternate,
+  #                    Canadian rule). ILS outages and runway closures
+  #                    always count as out.
+  #             warn = adds a warning to those checks ("may raise
+  #                    minimums, check the chart") but keeps the approach.
+  #   patterns: regular expressions matched against the NOTAM text (upper
+  #             case). A NOTAM is shown if any pattern matches...
+  #   exclude:  ...and none of these match.
+  # The time window uses each NOTAM's start and end, not times of day in
+  # its text (a "DLY 0400-1100" closure shows for the whole period).
+  #
+  # Shorthand used below: OOS = any of U/S, OTS, UNUSABLE, UNSERVICEABLE,
+  # OUT OF SERVICE, NOT AVBL, UNAVBL, INOP.
   categories:
     runway_closure:
-      - '\bRWY\b[^.]*\bCLSD\b'
-      - '\bRWY\b[^.]*\bCLOSED\b'
+      severity: alert
+      patterns:
+        - '\bRWY\b[^.]*\bCLSD\b'
+        - '\bRWY\b[^.]*\bCLOSED\b'
+      # Approach chart amendments (FDC "IAP ... AMDT ...") mention runways
+      # but are not closures, and neither is a taxiway closed "BTN RWY 9
+      # AND TWY C".
+      exclude:
+        - '^\W*IAP\b'
+        - '\bAMDT\s*\d'
+        - '^\W*(TWY|TAXIWAY|TAXILANE|APRON|RAMP)\b'
     ils_out:
-      # The whole ILS or localizer out: "NAV ILS RWY 09L U/S"
-      - '\b(ILS|LOC|LOCALIZER)(\s+RWY\s+\S+)?\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
-      # The localizer or glideslope itself out: "ILS RWY 27L GP U/S",
-      # "LOC/GP/DME OTS". DME, markers (IM/MM/OM) alone don't count.
-      - '\b(LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b(\s*/\s*[A-Z]+)*\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+      severity: alert
+      patterns:
+        # The whole ILS or localizer out: "NAV ILS RWY 09L U/S"
+        - '\b(ILS|LOC|LOCALIZER)(\s+RWY\s+\S+)?\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+        # The localizer or glideslope itself out: "ILS RWY 27L GP U/S",
+        # "LOC/GP/DME OTS". DME, markers (IM/MM/OM) alone don't count.
+        - '\b(LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b(\s*/\s*[A-Z]+)*\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+      exclude:
+        - '^\W*IAP\b'
+        - '\bAMDT\s*\d'
+        - '\bILS\s+RWY\s+\S+\s+(DME|IM|MM|OM|LOM)\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
     runway_condition:
-      - '\bFICON\b'
-      - '\bRWYCC\b'
-  # A NOTAM matching one of these is not counted for that category.
-  # Approach chart amendments (FDC "IAP ... AMDT ...") mention ILS and
-  # runways but are not outages or closures.
-  exclude:
-    ils_out:
-      - '^\W*IAP\b'
-      - '\bAMDT\s*\d'
-      - '\bILS\s+RWY\s+\S+\s+(DME|IM|MM|OM|LOM)\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
-    runway_closure:
-      - '^\W*IAP\b'
-      - '\bAMDT\s*\d'
+      severity: alert
+      patterns:
+        - '\bFICON\b'
+        - '\bRWYCC\b'
+    braking_action:
+      severity: alert
+      patterns:
+        - '\b(BA|BRAKING ACTION)\s+(NIL|POOR|MEDIUM TO POOR|MEDIUM-POOR)\b'
+
+    # Approach lights out: "RWY 26R ALSF2 U/S", "RWY 9 MALSR OTS",
+    # "ALSF2 OPR AS SSALR". Often raises the visibility minimums and can
+    # rule out CAT II/III. warn, because how much depends on the chart.
+    approach_lighting:
+      severity: alert
+      approach_effect: warn
+      patterns:
+        - '\b(ALS|ALSF-?[12]|MALS[RF]?|SSAL[RFS]?|ODALS|APCH\s+LGTS?|APPROACH\s+LIGHTS?|APPROACH\s+LIGHTING(\s+SYSTEM)?)\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+        - '\bALSF-?2\b[^.\n]*\bOPR\s+AS\b'
+      exclude:
+        - '^\W*IAP\b'
+        - '\bAMDT\s*\d'
+    # Touchdown zone and centerline lights out: "RWY 8L TDZ LGT U/S",
+    # "RWY 27R CL LGT OTS". Needed for CAT II/III and some lower minimums.
+    runway_lighting:
+      severity: alert
+      approach_effect: warn
+      patterns:
+        - '\b(TDZ|TDZL|CL|RCLL|CENTERLINE|CENTRELINE|CNTRLN)\s+(LGT|LGTS|LIGHTS?|LIGHTING)\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+        - '\bTDZ\s*/\s*CL\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+    # RVR sensors out: "RWY 08L RVR TDZ U/S", "RVRR RWY 27 OTS".
+    rvr_out:
+      severity: alert
+      approach_effect: warn
+      patterns:
+        - '\bRVR[TMR]?\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+      exclude:
+        - '^\W*IAP\b'
+        - '\bAMDT\s*\d'
+    # Runway shorter than published: displaced/relocated threshold, declared
+    # distances (TORA/TODA/ASDA/LDA), "FIRST 1000FT CLSD" (also shows as a
+    # runway closure), length changed. Check performance.
+    runway_length:
+      severity: alert
+      patterns:
+        - '\b(THR|THLD|THRESHOLD)\b[^.\n]*\b(DSPLCD|DISPLACED|RELOCATED|RELCTD)\b'
+        - '\b(DSPLCD|DISPLACED|RELOCATED|RELCTD)\s+(THR|THLD|THRESHOLD)\b'
+        - '\b(TORA|TODA|ASDA)\b'
+        # LDA as a distance only, not the LDA approach ("LDA RWY 19").
+        - '\bLDA\s*\d{3,5}\s*(FT|M)\b'
+        - '\bDECLARED\s+DIST'
+        - '\b(FIRST|LAST)\s+\d{2,5}\s*(FT|M)\b[^.\n]*\bCLSD\b'
+        - '\bRWY\b[^.\n]*\b(CHANGED TO|REDUCED TO|SHORTENED|LEN\s+AVBL|LENGTH\s+AVBL|AVBL\s+(LEN|LENGTH))\b'
+        - '\b(LDG|TKOF|TAKEOFF|LANDING)\s+(DIST|DISTANCE|RUN)\b[^.\n]*\bAVBL\b'
+      exclude:
+        - '^\W*IAP\b'
+        - '\bAMDT\s*\d'
+    # Jet fuel not available or limited. Avgas-only outages are ignored.
+    fuel:
+      severity: alert
+      patterns:
+        - '\bFUEL\b[^.\n]*\b(NOT AVBL|UNAVBL|NOT AVAILABLE|UNAVAILABLE|U/S|OTS|LTD|LIMITED|RESTRICTED)\b'
+      exclude:
+        - '(?s)^(?!.*\bJET\b).*\b(100LL|AVGAS|MOGAS|UL94|100\s*LL)\b'
+    deicing:
+      severity: alert
+      patterns:
+        - '\b(DE-?ICE|DE-?ICING|ANTI-?ICING|DEICE\s+PAD|DEICING\s+PAD)\b[^.\n]*\b(NOT AVBL|UNAVBL|NOT AVAILABLE|UNAVAILABLE|U/S|OTS|CLSD|LTD|LIMITED)\b'
+    # Rescue and firefighting (ARFF) index/category reduced or unavailable.
+    # Normal ARFF is not NOTAMed, so any ARFF NOTAM is shown.
+    arff:
+      severity: alert
+      patterns:
+        - '\b(ARFF|RFF|CRASH FIRE RESCUE|FIRE AND RESCUE)\b'
+    # Whole airport closed. GA-only closures are ignored.
+    airport_closed:
+      severity: alert
+      patterns:
+        - '\b(AD AP|AP|AD|AERODROME|AIRPORT)\s+(CLSD|CLOSED)\b'
+      exclude:
+        - 'NON[ -]?SKED'
+        - 'TRANSIENT\s+GA'
+    airport_hours:
+      severity: info
+      patterns:
+        - '\b(OPS|OPR|OPN|OPERATING|OPERATION)\s+(HR|HRS|HOURS)\b'
+        - '\bCURFEW\b'
+    tower_atis:
+      severity: info
+      patterns:
+        - '\b(TWR|TOWER|ATCT|ATIS|D-ATIS)\b[^.\n]*\b(CLSD|CLOSED|U/S|OTS|NOT AVBL|UNAVBL|OUT OF SERVICE|UNSERVICEABLE)\b'
+      exclude:
+        - '\bOBST'               # "OBST TOWER LGT OTS" is a lit obstacle
+        - '\b(TOWER|TWR)\s+(LGT|LIGHT)'
+    # Ground-based navaids and whole approaches not authorized.
+    navaid_approach:
+      severity: info
+      patterns:
+        - '\b(VOR|VORTAC|VOR/DME|NDB|TACAN)\b[^.\n]*\b(U/S|OTS|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL)\b'
+        - '\bPROCEDURE\s+(NA|NOT AUTHORIZED)\b'
+      exclude:
+        - '\bUNUSABLE\s+\d{3}'   # partial (radial / sector) restrictions
+    sid_star:
+      severity: info
+      patterns:
+        - '^\W*(STAR|SID|DP|ODP)\b'
+        - '\bTAKEOFF\s+MINIMUMS\b'
+    gps:
+      severity: info
+      patterns:
+        - '\b(GPS|GNSS)\b[^\n]*\b(UNRELIABLE|MAY NOT BE AVBL|UNAVBL|INTERFERENCE|JAMMING)\b'
+      exclude:
+        - '^\W*IAP\b'
+    # These are very common at large airports and mostly noise, so off by
+    # default. Set severity to info to see them.
+    taxiway_apron:
+      severity: "off"
+      patterns:
+        - '\b(TWY|TAXIWAY|TAXILANE|APRON|RAMP)\b[^.\n]*\b(CLSD|CLOSED)\b'
+    obstacles:
+      severity: "off"
+      patterns:
+        - '^\W*OBST\b'
+        - '\bOBST\s+(CRANE|TOWER|RIG|STACK|BLDG|ANT)'
   # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
   # at or below this value. 6 = dry; 5 = wet/good.
   rwycc_flag_at_or_below: 4

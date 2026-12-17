@@ -1,0 +1,133 @@
+"""NOTAM categories in config.yaml, checked against NOTAM text written the
+way the FAA publishes it (domestic format, as the NMS-API returns it)."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import yaml
+
+from pretrip import notams, rules
+
+CFG = yaml.safe_load(open("config.yaml"))["notams"]
+ETA = datetime(2026, 12, 23, 22, 30, tzinfo=timezone.utc)
+
+
+def feature(text):
+    return {"type": "Feature", "properties": {"coreNOTAMData": {"notam": {
+        "number": "12/001", "text": text, "effectiveStart": "2026-12-23T00:00:00.000Z",
+        "effectiveEnd": "2026-12-24T00:00:00.000Z"}}}}
+
+
+def cats(text, cfg=CFG):
+    hits = notams.classify([notams.normalize(feature(text))], ETA, cfg)
+    return hits[0]["categories"] if hits else []
+
+
+def severity(text):
+    return notams.classify([notams.normalize(feature(text))], ETA, CFG)[0]["severity"]
+
+
+@pytest.mark.parametrize("text,expected", [
+    # Approach lights, TDZ / centerline lights, RVR
+    ("RWY 26R ALSF2 U/S", ["approach_lighting"]),
+    ("RWY 09L MALSR OTS", ["approach_lighting"]),
+    ("RWY 27 SSALR UNUSABLE", ["approach_lighting"]),
+    ("RWY 08L ALSF2 OPR AS SSALR", ["approach_lighting"]),
+    ("RWY 18 ODALS U/S", ["approach_lighting"]),
+    ("RWY 08L TDZ LGT U/S", ["runway_lighting"]),
+    ("RWY 27R CL LGT OTS", ["runway_lighting"]),
+    ("RWY 08L RVRT U/S", ["rvr_out"]),
+    ("RWY 9 RVRR OTS", ["rvr_out"]),
+    ("RWY 26L RVR MID U/S", ["rvr_out"]),
+    # Runway length
+    ("RWY 9 THR DSPLCD 1000FT", ["runway_length"]),
+    ("RWY 27 DECLARED DIST: TORA 9000FT TODA 9000FT ASDA 8500FT LDA 8000FT", ["runway_length"]),
+    ("RWY 10L LDA 8500FT", ["runway_length"]),
+    ("RWY 16 FIRST 1000FT CLSD", ["runway_closure", "runway_length"]),
+    ("RWY 4R/22L CHANGED TO 8000FT X 150FT", ["runway_length"]),
+    # Services
+    ("SVC FUEL JET A NOT AVBL", ["fuel"]),
+    ("SVC FUEL ALL TYPES UNAVBL", ["fuel"]),
+    ("SVC FUEL JET A AND 100LL NOT AVBL", ["fuel"]),
+    ("SVC DEICE NOT AVBL", ["deicing"]),
+    ("SVC DEICING PAD NORTH CLSD", ["deicing"]),
+    ("SVC ARFF INDEX B", ["arff"]),
+    ("AD AP ARFF NOT AVBL", ["arff"]),
+    # Airport, tower, navaids, procedures
+    ("AD AP CLSD", ["airport_closed"]),
+    ("AD AP OPS HR 1100-0400", ["airport_hours"]),
+    ("SVC TWR CLSD", ["tower_atis"]),
+    ("SVC ATIS U/S", ["tower_atis"]),
+    ("NAV ATL VORTAC U/S", ["navaid_approach"]),
+    ("IAP HARTSFIELD - JACKSON ATLANTA INTL, ATLANTA, GA.\nRNAV (GPS) Y RWY 26R, AMDT 2...\n"
+     "PROCEDURE NA.", ["navaid_approach"]),
+    ("STAR HARTSFIELD-JACKSON ATLANTA INTL, ATLANTA, GA.\nCHPPR FOUR ARRIVAL...", ["sid_star"]),
+    ("NAV GPS (INCLUDING WAAS, GBAS) MAY NOT BE AVBL WI A 210NM RADIUS", ["gps"]),
+    ("RWY 9 BA POOR", ["braking_action"]),
+])
+def test_category_matches(text, expected):
+    assert cats(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    # Things that look close but aren't what the categories mean.
+    "SVC FUEL 100LL NOT AVBL",                      # avgas only
+    "AD AP CLSD TO NON SKED TRANSIENT GA ACFT EXC PPR",
+    "OBST TOWER LGT (ASR 1234567) 335512N0842512W (2.1NM SW ATL) 1199FT (240FT AGL) U/S",
+    "NAV VOR UNUSABLE 030-060 BYD 25NM BLW 3000FT",  # partial restriction
+    "LDA RWY 19 AMDT 3",                              # LDA approach, not distance
+    "IAP BOSTON LOGAN INTL, BOSTON, MA.\nILS RWY 4R, AMDT 12...\nS-ILS 4R VIS RVR 4000 ALL CATS. "
+    "TEMPORARY ALS NOT AVBL NOTE.",                   # chart amendment
+    "RWY 9 PAPI U/S",
+    "RWY 9 REIL U/S",
+    "TWY B CLSD",                                     # taxiways are off by default
+    "TWY B BTN RWY 9 AND TWY C CLSD",                 # not a runway closure
+    "OBST CRANE (ASN 2026-ASO-123) 334012N0842512W 1250FT (200FT AGL) FLAGGED AND LGTD",
+])
+def test_not_flagged(text):
+    assert cats(text) == []
+
+
+def test_severity_alert_and_info():
+    assert severity("SVC FUEL JET A NOT AVBL") == "alert"
+    assert severity("SVC TWR CLSD") == "info"
+    # Both: the alert wins.
+    hits = notams.classify([notams.normalize(feature("SVC TWR OPS HR CHANGED")),
+                            notams.normalize(feature("SVC FUEL JET A NOT AVBL"))], ETA, CFG)
+    assert [h["severity"] for h in hits] == ["alert", "info"]
+
+
+def test_severity_off_and_yaml_false():
+    cfg = yaml.safe_load(yaml.safe_dump(CFG))
+    cfg["categories"]["tower_atis"]["severity"] = False  # bare `off` in YAML
+    assert cats("SVC TWR CLSD", cfg) == []
+    cfg["categories"]["taxiway_apron"]["severity"] = "info"
+    assert cats("TWY B CLSD", cfg) == ["taxiway_apron"]
+
+
+def test_old_list_style_category_still_works():
+    cfg = {k: v for k, v in CFG.items()}
+    cfg["categories"] = {"runway_closure": [r'\bRWY\b[^.]*\bCLSD\b']}
+    hits = notams.classify([notams.normalize(feature("RWY 9/27 CLSD"))], ETA, cfg)
+    assert hits[0]["categories"] == ["runway_closure"] and hits[0]["severity"] == "alert"
+
+
+APP = {"name": "ILS RWY 9L", "runway": "9L", "type": "CAT I", "da_ft": 200, "rvr_ft": 1800}
+
+
+def raw(*texts):
+    return [notams.normalize(feature(t)) for t in texts]
+
+
+def test_lighting_warns_but_keeps_approach():
+    start, end = ETA - timedelta(hours=1), ETA + timedelta(hours=1)
+    n = raw("RWY 09L ALSF2 U/S", "RWY 27R RVRT U/S")
+    assert rules.approach_outages(APP, n, start, end, CFG) == ([], [])
+    assert rules.approach_warnings(APP, n, start, end, CFG) == ["RWY 09L ALSF2 U/S"]
+
+
+def test_approach_effect_out_takes_approach_out():
+    cfg = yaml.safe_load(yaml.safe_dump(CFG))
+    cfg["categories"]["approach_lighting"]["approach_effect"] = "out"
+    start, end = ETA - timedelta(hours=1), ETA + timedelta(hours=1)
+    affecting, _ = rules.approach_outages(APP, raw("RWY 09L ALSF2 U/S"), start, end, cfg)
+    assert affecting == ["RWY 09L ALSF2 U/S"]

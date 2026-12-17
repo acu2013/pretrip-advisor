@@ -65,8 +65,9 @@ def check_leg(leg, cfg):
         rep["flags"].append(f"{leg.origin} {rep['takeoff']['status']}")
     if rep["wx"] and rep["wx"]["status"] != weather.OK:
         rep["flags"].append(f"{leg.dest} {rep['wx']['status']} ({rep['wx']['source']})")
-    if rep["notams"]:
-        cats = sorted({c for n in rep["notams"] for c in n["categories"]})
+    alert_notams = [n for n in rep["notams"] or [] if n.get("severity", "alert") == "alert"]
+    if alert_notams:
+        cats = sorted({c for n in alert_notams for c in n["categories"]})
         rep["flags"].append(f"{leg.dest} NOTAMs: {', '.join(c.replace('_', ' ') for c in cats)}")
     for apt, evs in rep["atc"].items():
         for e in evs:
@@ -157,7 +158,10 @@ def alert_text(rep):
         lines.append("NOTAMs: not checked")
     elif rep["notams"]:
         lines.append(f"NOTAMs {leg.dest}:")
-        lines += [f"  {n['text'][:200]}" for n in rep["notams"]]
+        for n in rep["notams"]:
+            tag = "" if n.get("severity", "alert") == "alert" else "info "
+            lines.append(f"  {tag}[{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
+                         f"{' '.join(n['text'].split())[:200]}")
     for apt, evs in rep["atc"].items():
         for e in evs:
             lines.append(f"ATC {apt}: {e['type']} {e['details']}")
