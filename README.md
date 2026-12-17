@@ -199,8 +199,19 @@ memory until a minute before it expires, and gets a new one if the API
 rejects it. It asks `GET <NMS_BASE_URL>/notams?location=KATL` with
 `nmsResponseFormat: GEOJSON`, and if a US ICAO code finds nothing it asks
 again with the FAA identifier (`ATL`). Answers are cached for 10 minutes and
-requests are spaced at least a second apart (the test environment's limit).
-Cancelled NOTAMs are dropped.
+requests are spaced at least a second apart (the test environment's limit);
+`NMS_CACHE_SECONDS` and `NMS_MIN_INTERVAL_SECONDS` change those. Cancelled
+NOTAMs and their NOTAMC records are dropped, and for US airports the
+international-format duplicates are hidden (the FAA FAQ says each one
+repeats a domestic NOTAM).
+
+**Before switching to production:** the FAA FAQ lists the production limit
+as one data pull every 3 minutes (more needs FAA approval), and rate-limit
+violations come back as HTTP 429. Per-airport lookups like this app's fit
+the test environment's one-per-second limit; for production, ask the FAA
+whether a few per-airport lookups per leg are acceptable, or set
+`NMS_MIN_INTERVAL_SECONDS=180` and a long `NMS_CACHE_SECONDS`. A 429 shows as
+"NOTAMs unavailable" on that leg rather than breaking anything.
 
 NOTAMs for the destination feed the runway closure / ILS-GS / RWYCC flags,
 the Exemption 10332 approach availability test and the Canadian runway

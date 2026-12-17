@@ -134,3 +134,24 @@ def test_closure_of_opposite_end_takes_out_approach():
     assert affecting
     affecting, _ = rules.approach_outages({"runway": "27L"}, raw, t, t, ncfg)
     assert not affecting
+
+
+def test_cancel_and_intl_duplicates_dropped(fake):
+    fake["get_answers"].append(Resp(200, {"status": "Success", "data": {"geojson": [
+        feature("12/001", "RWY 08L/26R CLSD", classification="DOM", type="N"),
+        feature("A1234/26", "RWY 08L/26R CLSD", classification="INTL", type="N"),
+        feature("12/002", "NOTAMC 12/000", classification="DOM", type="C")]}}))
+    assert [n["number"] for n in notams.get("KATL")] == ["12/001"]
+
+
+def test_intl_kept_abroad(fake):
+    fake["get_answers"].append(Resp(200, {"data": {"geojson": [
+        feature("A1234/26", "RWY 06L/24R CLSD", loc="CYYZ", classification="INTL")]}}))
+    assert len(notams.get("CYYZ")) == 1
+
+
+def test_failure_status_reported(fake):
+    fake["get_answers"].append(Resp(200, {"status": "Failure", "errors": [
+        {"code": "1", "message": "Encountered unexpected query parameter format"}]}))
+    with pytest.raises(notams.NotamError, match="unexpected query parameter"):
+        notams.get("KATL")

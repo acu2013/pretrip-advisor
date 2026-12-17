@@ -36,8 +36,17 @@ LEGACY_API = "https://external-api.faa.gov/notamapi/v1/notams"
 RWY_RE = re.compile(r"\bRWY\s*(\d{1,2}[LRC]?(?:\s*/\s*\d{1,2}[LRC]?)?)\b")
 RWYCC_RE = re.compile(r"\b([0-6])/([0-6])/([0-6])\b")
 
-NMS_CACHE_SECONDS = 600   # reuse an airport's NOTAMs this long
-NMS_MIN_INTERVAL = 1.1    # staging allows about one request per second
+def _num_env(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+# Reuse an airport's NOTAMs this long, and space requests at least this far
+# apart. Staging allows one request per second (FAA NMS FAQ).
+NMS_CACHE_SECONDS = _num_env("NMS_CACHE_SECONDS", 600)
+NMS_MIN_INTERVAL = _num_env("NMS_MIN_INTERVAL_SECONDS", 1.1)
 
 _token = {"value": None, "expires": 0}
 _cache = {}
@@ -147,14 +156,22 @@ def _nms_get(location):
             raise NotamError(f"NOTAM request refused ({_short(r)})")
         if r.status_code == 429:
             raise NotamError("NOTAM API rate limit hit, will retry on the next check")
+        if r.status_code == 408:
+            raise NotamError("NOTAM API timed out, will retry on the next check")
         if not r.ok:
             raise NotamError(f"NOTAM request failed ({_short(r)})")
         if r.status_code == 204 or not r.content.strip():
             return []
         try:
-            return features(r.json())
+            body = r.json()
         except ValueError as e:
             raise NotamError("NOTAM answer was not JSON") from e
+        if isinstance(body, dict) and str(body.get("status", "")).lower() == "failure":
+            errs = body.get("errors") or []
+            msg = "; ".join(str(e.get("message", e)) if isinstance(e, dict) else str(e)
+                            for e in errs[:2]) or "no reason given"
+            raise NotamError(f"NOTAM API reported failure: {msg[:200]}")
+        return features(body)
     return []
 
 
@@ -212,9 +229,14 @@ def get(icao):
     out = []
     for raw in fetch(icao):
         n = normalize(raw)
-        if n["cancelled"]:
+        # Drop cancelled NOTAMs and the NOTAMC records that cancel them.
+        if n["cancelled"] or n["type"] == "C":
             continue
         out.append(n)
+    # For US airports every international-format NOTAM duplicates a domestic
+    # one (FAA NMS FAQ), so show the domestic copy only.
+    if any(n["classification"].startswith("DOM") for n in out):
+        out = [n for n in out if not n["classification"].startswith("INT")]
     return out
 
 
@@ -283,6 +305,8 @@ def normalize(raw):
         "start": _parse_time(n.get("effectiveStart")),
         "end": _parse_time(n.get("effectiveEnd")),
         "cancelled": bool(cancelled and cancelled <= datetime.now(timezone.utc)),
+        "type": str(n.get("type") or "").upper(),
+        "classification": str(n.get("classification") or "").upper(),
     }
 
 
