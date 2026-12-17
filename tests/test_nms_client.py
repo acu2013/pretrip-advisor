@@ -29,9 +29,8 @@ def fake(monkeypatch):
     monkeypatch.setenv("FAA_CLIENT_SECRET", "secret")
     monkeypatch.delenv("NMS_BASE_URL", raising=False)
     monkeypatch.delenv("NMS_TOKEN_URL", raising=False)
-    monkeypatch.setattr(notams, "NMS_MIN_INTERVAL", 0)
+    notams.store.configure({"min_seconds_between_pulls": 0}, notams.NMS_STAGING)
     notams._token.update(value=None, expires=0)
-    notams._cache.clear()
     calls = {"post": [], "get": [], "get_answers": []}
 
     def post(url, data=None, headers=None, timeout=None):
@@ -97,7 +96,6 @@ def test_failures_are_reported(fake, monkeypatch):
         notams.get("KATL")
     monkeypatch.setattr(notams.requests, "post", lambda *a, **k: Resp(401))
     notams._token.update(value=None, expires=0)
-    notams._cache.clear()
     with pytest.raises(notams.NotamError, match="rejected"):
         notams.get("KDFW")
 

@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
 
-from . import alerts, checks, config, http, schedule, testflights
+from . import alerts, checks, config, http, notams, prefetch, schedule, testflights
+from . import notam_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
@@ -25,6 +26,7 @@ app = Flask(__name__)
 def cfg():
     c = config.load()
     http.CACHE_SECONDS = int(c.get("cache_minutes", 10)) * 60
+    notams.configure(c.get("notams"))
     return c
 
 
@@ -54,6 +56,7 @@ def upcoming(c, now=None):
 def loop():
     sent = alerts.SentLog(os.path.join(os.environ.get("DATA_DIR", "data"), "alerts_sent.json"))
     while True:
+        nap = 60
         try:
             c = cfg()
             stale = (state["refreshed"] is None or datetime.now(timezone.utc) - state["refreshed"]
@@ -62,8 +65,18 @@ def loop():
                 refresh_schedule(c)
             a = c["alerts"]
             if a.get("enabled") and a.get("channel", "none") != "none":
-                for leg in alerts.due(upcoming(c), sent, a):
-                    rep = checks.check_leg(leg, c)
+                legs = upcoming(c)
+                waiting = set()
+                if notams.provider() == "nms":
+                    nap, waiting = prefetch.tick(legs, c, sent)
+                hold = timedelta(minutes=float(notam_store.settings()["alert_wait_minutes"]))
+                for leg in alerts.due(legs, sent, a):
+                    alert_at = leg.dep - timedelta(minutes=a["lead_time_minutes"])
+                    if leg.key in waiting and datetime.now(timezone.utc) < alert_at + hold:
+                        log.info("alert for %s held: NOTAM pulls still coming", leg.key)
+                        continue
+                    with notams.scheduled():
+                        rep = checks.check_leg(leg, c)
                     if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
                         title = ("TEST " if leg.test_id is not None else "") + f"{leg.flight} {leg.origin}-{leg.dest}: " + (
                             "; ".join(rep["flags"]) if rep["flags"] else "no flags")
@@ -74,7 +87,8 @@ def loop():
             with lock:
                 state["error"] = str(e)[:300]
             log.warning("background loop error: %s", state["error"])
-        time.sleep(60)
+        # Wake up for the next scheduled NOTAM pull, but at least every minute.
+        time.sleep(max(5, min(60, nap)))
 
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
@@ -96,6 +110,7 @@ official weather, NOTAMs or ATC information.</p>
 {% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
 <form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
 <form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
+{% if notam_info %}<p class="note">{{ notam_info }}</p>{% endif %}
 <details{% if form_error %} open{% endif %}><summary>Add a test flight</summary>
 <form method="post" action="/test-flights" class="note">
 Flight <input name="flight" size="7" placeholder="DL530" required>
@@ -179,8 +194,25 @@ def index():
         items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
     return render_template_string(PAGE, items=items, refreshed=refreshed, error=state["error"],
+                                  notam_info=notam_info(),
                                   days=c["schedule"]["days_ahead"], hours=CHECK_HOURS,
                                   form_error=request.args.get("form_error"))
+
+
+def notam_info():
+    """One line about the NOTAM rate limit and the next scheduled pull."""
+    if notams.provider() != "nms":
+        return None
+    s = notam_store.settings()
+    env = "FAA test environment" if s["staging"] else "FAA production"
+    out = f"NOTAMs: {env}, at most one pull every {notam_store.fmt_wait(s['interval'])}."
+    jobs = prefetch.last["jobs"]
+    if jobs:
+        j = jobs[0]
+        out += (f" Next pull for an alert: {j.icao} at "
+                f"{time.strftime('%H%MZ', time.gmtime(max(j.pull_at, time.time())))}"
+                f" ({len(jobs)} pending).")
+    return out
 
 
 @app.post("/refresh")
