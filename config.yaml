@@ -315,6 +315,17 @@ notams:
       patterns:
         - '^\W*OBST\b'
         - '\bOBST\s+(CRANE|TOWER|RIG|STACK|BLDG|ANT)'
+  # Equipment the aircraft always has. A "PROCEDURE NA EXCEPT FOR ACFT
+  # EQUIPPED WITH ..." phrase naming any of these is ignored when matching
+  # categories (the NOTAM still shows in the full list). Other exceptions,
+  # and NA with no exception, are still flagged. Regular expressions,
+  # matched against the text after "EQUIPPED WITH".
+  equipped:
+    - 'RADIO\s+AL\w*METER'     # also catches the FAA's "ALITMETER" typo
+    - 'RADAR\s+AL\w*METER'
+    - '\bGPS\b'                 # "SUITABLE RNAV SYSTEM WITH GPS"
+    - '\bGNSS\b'
+    - '\bRNAV\b'
   # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
   # at or below this value. 6 = dry; 5 = wet/good.
   rwycc_flag_at_or_below: 4

@@ -131,3 +131,38 @@ def test_approach_effect_out_takes_approach_out():
     start, end = ETA - timedelta(hours=1), ETA + timedelta(hours=1)
     affecting, _ = rules.approach_outages(APP, raw("RWY 09L ALSF2 U/S"), start, end, cfg)
     assert affecting == ["RWY 09L ALSF2 U/S"]
+
+
+@pytest.mark.parametrize("text", [
+    "IAP DENVER INTL, DENVER, CO.\nILS RWY 16R (SA CAT I), AMDT 2...\n"
+    "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALITMETER.",
+    "IAP DENVER INTL, DENVER, CO.\nILS RWY 16R (SA CAT I), AMDT 2...\n"
+    "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER.",
+    "IAP HARTSFIELD - JACKSON ATLANTA INTL, ATLANTA, GA.\nVOR RWY 27L, AMDT 1...\n"
+    "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS.",
+    "STAR DENVER INTL. PROCEDURE NA EXCEPT FOR AIRCRAFT EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS",
+])
+def test_na_except_equipped_ignored(text):
+    assert "navaid_approach" not in cats(text)
+
+
+@pytest.mark.parametrize("text", [
+    "IAP ATLANTA INTL.\nNDB RWY 9, AMDT 1...\nPROCEDURE NA.",
+    "IAP ATLANTA INTL.\nVOR RWY 9, AMDT 1...\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH ADF.",
+    # One phrase excepted, another line still NA: still flagged.
+    "IAP ATLANTA INTL.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER.\n"
+    "CIRCLING PROCEDURE NA.",
+])
+def test_other_na_still_flagged(text):
+    assert "navaid_approach" in cats(text)
+
+
+def test_no_equipped_list_keeps_old_behaviour():
+    cfg = {k: v for k, v in CFG.items() if k != "equipped"}
+    text = "IAP X.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER."
+    assert "navaid_approach" in cats(text, cfg)
+
+
+def test_excepted_notam_still_in_full_list():
+    n = notams.normalize(feature("PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER"))
+    assert notams.active([n], ETA, ETA) == [n]

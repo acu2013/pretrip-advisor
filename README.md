@@ -305,6 +305,13 @@ international copies of domestic NOTAMs are dropped first. Below that, two
 collapsed lists show **every** NOTAM in effect around ETA at the destination
 and around departure at the origin, matched or not, so nothing is hidden.
 
+**Equipment exceptions.** `notams.equipped` lists equipment the aircraft
+always has (default: radio altimeter, GPS/GNSS, RNAV). A "PROCEDURE NA
+EXCEPT FOR ACFT EQUIPPED WITH ..." phrase naming one of these is ignored
+when matching categories, so it isn't flagged; the NOTAM still appears in
+the full list. NA with no exception, or with other equipment (ADF, DME...),
+is still flagged.
+
 A NOTAM's time window is its start and end. Time-of-day schedules in the
 text ("DLY 0400-1100") aren't read, so such a NOTAM shows for its whole
 period. Edge lights, PAPI/VASI and REIL are not matched.
