@@ -462,6 +462,29 @@ BUILTIN_CATEGORIES = {
     },
 }
 
+# NOTAMs about a taxiway, taxilane, apron or ramp ("TWY F CL LGT BTN TWY L
+# AND TWY N U/S", "TWY A BTN RWY 10R AND TWY B CLSD") never count for the
+# runway/approach categories below, even when they mention a runway or
+# lights. They can still match taxiway_apron. Used when config.yaml has no
+# notams.taxiway_items (an older copy); `patterns: []` there turns it off.
+# The optional prefix covers raw "!SFO 12/345 SFO TWY ..." text.
+_NOTAM_PREFIX = r"^\W*(?:!?[A-Z0-9]{3,4}\s+[A-Z]?\d{1,2}/\d{1,4}\s+[A-Z0-9]{3,4}\s+)?"
+DEFAULT_TAXIWAY_ITEMS = {
+    "patterns": [_NOTAM_PREFIX + r"(TWY|TWYS|TAXIWAY|TAXIWAYS|TAXILANE|TAXILANES|APRON|RAMP)\b"],
+    "categories": ["runway_closure", "runway_length", "runway_condition", "braking_action",
+                   "ils_out", "approach_lighting", "runway_lighting", "rvr_out", "approach_na"],
+}
+
+
+def taxiway_items(cfg):
+    """(compiled patterns, category names) for taxiway/apron NOTAMs."""
+    t = cfg.get("taxiway_items")
+    t = DEFAULT_TAXIWAY_ITEMS if t is None else t
+    pats = t.get("patterns", DEFAULT_TAXIWAY_ITEMS["patterns"])
+    cats = t.get("categories", DEFAULT_TAXIWAY_ITEMS["categories"])
+    return [re.compile(p) for p in pats or []], set(cats or [])
+
+
 SEVERITIES = ("alert", "info", "off")
 _RANK = {"alert": 0, "info": 1}
 
@@ -473,6 +496,7 @@ def categories(cfg):
     excludes come from the top-level `exclude` section or DEFAULT_EXCLUDE."""
     top = cfg.get("exclude") or DEFAULT_EXCLUDE
     out = []
+    twy_pats, twy_cats = taxiway_items(cfg)
     specs = dict(cfg.get("categories") or {})
     for name, spec in BUILTIN_CATEGORIES.items():
         specs.setdefault(name, spec)
@@ -492,7 +516,8 @@ def categories(cfg):
             continue
         out.append({"name": name, "severity": sev, "approach_effect": effect,
                     "patterns": [re.compile(p) for p in pats],
-                    "excludes": [re.compile(p) for p in excl]})
+                    "excludes": [re.compile(p) for p in excl]
+                    + (twy_pats if name in twy_cats else [])})
     return out
 
 
