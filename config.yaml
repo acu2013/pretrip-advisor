@@ -291,12 +291,26 @@ notams:
       exclude:
         - '\bOBST'               # "OBST TOWER LGT OTS" is a lit obstacle
         - '\b(TOWER|TWR)\s+(LGT|LIGHT)'
-    # Ground-based navaids and whole approaches not authorized.
+    # A whole instrument approach not authorized: "IAP CHICAGO OHARE INTL.
+    # ILS Z RWY 10R (SA CAT I), ORIG-C ... PROCEDURE NA." Takes out only the
+    # approaches the NOTAM names, matched to the approach table by kind (ILS,
+    # RNAV...), Z/Y letter, runway and SA CAT I / SA CAT II/III / CAT II/III
+    # (from the approach's name; type CAT II/III counts as CAT II/III).
+    # Qualified NA (circling only, at night, except for some aircraft) is a
+    # warning instead. Chart amendments without NA don't match. The
+    # "except for aircraft equipped with" list below is applied first.
+    approach_na:
+      severity: alert
+      approach_effect: out
+      patterns:
+        - '\b(PROCEDURE|PROC|APCH|APPROACH)\s+(NA|N/A|NOT AUTHORIZED)\b'
+      exclude:
+        - '^\W*(STAR|SID|DP|ODP)\b'   # SIDs/STARs: see sid_star
+    # Ground-based navaids out (VOR, NDB, TACAN).
     navaid_approach:
       severity: info
       patterns:
         - '\b(VOR|VORTAC|VOR/DME|NDB|TACAN)\b[^.\n]*\b(U/S|OTS|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL)\b'
-        - '\bPROCEDURE\s+(NA|NOT AUTHORIZED)\b'
       exclude:
         - '\bUNUSABLE\s+\d{3}'   # partial (radial / sector) restrictions
         # A navaid named inside a SID/STAR NOTAM (e.g. a transition's VORTAC
@@ -369,7 +383,7 @@ notams:
     - label: Runway length changes
       categories: [runway_length]
     - label: Approach restrictions
-      categories: [ils_out, approach_lighting, runway_lighting, rvr_out, navaid_approach, gps]
+      categories: [approach_na, ils_out, approach_lighting, runway_lighting, rvr_out, navaid_approach, gps]
     - label: SID/STAR restrictions
       categories: [sid_star]
     - label: Other
