@@ -50,7 +50,9 @@ def check_leg(leg, cfg):
 
     try:
         events = atc.fetch()
-        ignore = cfg["atc"].get("ignore_patterns") or []
+        # notams.ignore (VTOL-only items) applies to NAS Status entries too.
+        ignore = list(cfg["atc"].get("ignore_patterns") or []) + \
+            [p.pattern for p in notams.ignore_patterns(cfg.get("notams") or {})]
         if cfg["atc"].get("check_departure", True):
             rep["atc"][leg.origin] = atc.for_airport(events, leg.origin, ignore)
         if cfg["atc"].get("check_arrival", True):
@@ -79,7 +81,7 @@ def check_leg(leg, cfg):
         rep["flags"].append(f"{leg.dest} {rep['wx']['status']} ({rep['wx']['source']})")
     alert_notams = [n for n in rep["notams"] or [] if n.get("severity", "alert") == "alert"]
     if alert_notams:
-        cats = sorted({c for n in alert_notams for c in n["categories"]})
+        cats = list(dict.fromkeys(c for n in alert_notams for c in n["categories"]))
         rep["flags"].append(f"{leg.dest} NOTAMs: {', '.join(c.replace('_', ' ') for c in cats)}")
     for apt, evs in rep["atc"].items():
         for e in evs:
@@ -183,7 +185,11 @@ def alert_text(rep):
         flagged = [n for n in rep["notams"] if n.get("severity", "alert") == "alert"]
         info = len(rep["notams"]) - len(flagged)
         lines.append(f"NOTAMs {leg.dest}:" + ("" if flagged else " none flagged"))
-        for n in flagged:
+        group = None
+        for n in flagged:  # already in priority order
+            if n.get("group") and n["group"] != group:
+                group = n["group"]
+                lines.append(f" {n['priority']}. {group}")
             lines.append(f"  [{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
                          f"{' '.join(n['text'].split())[:200]}")
         if info:

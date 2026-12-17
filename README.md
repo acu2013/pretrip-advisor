@@ -313,6 +313,18 @@ when matching categories, so it isn't flagged; the NOTAM still appears in
 the full list. NA with no exception, or with other equipment (ADF, DME...),
 is still flagged.
 
+**Ignored NOTAMs.** `notams.ignore` is a list of patterns for NOTAMs that
+are never flagged (default: VTOL-only items such as "AD AP CLSD TO V-22
+VTOL", STOVL, tiltrotor). They still appear in the full list. The same
+patterns also hide matching FAA airport status (ATC) entries.
+
+**Priority order.** Flagged NOTAMs are listed under numbered headings, on
+the page and in the alert, in the order of `notams.priority`: airport
+closures, runway closures, runway length changes, approach restrictions
+(ILS, approach/runway lights, RVR, navaids, GPS), SID/STAR restrictions,
+then everything else. Each group lists its categories; a NOTAM in several
+goes in its highest group.
+
 A NOTAM's time window is its start and end. Time-of-day schedules in the
 text ("DLY 0400-1100") aren't read, so such a NOTAM shows for its whole
 period. Edge lights, PAPI/VASI and REIL are not matched.

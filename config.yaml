@@ -346,6 +346,34 @@ notams:
     - '\bGPS\b'                 # "SUITABLE RNAV SYSTEM WITH GPS"
     - '\bGNSS\b'
     - '\bRNAV\b'
+  # NOTAMs matching any of these regular expressions (upper case) are never
+  # flagged, at either airport; they still show in the full NOTAM lists.
+  # They also hide matching FAA airport status (ATC) entries. Leave this out
+  # to use these defaults; use [] to turn it off.
+  ignore:
+    - '\bVTOL\b'                 # "AD AP CLSD TO V-22 VTOL", "... F-35 VTOL"
+    - '\bSTOVL\b'
+    - '\bVERTICAL\s+(TAKE\s*OFF|TKOF|LANDING|LDG)\b'
+    - '\bTILT\s*ROTOR\b'
+    # Closed only to a VTOL type, even without the word VTOL.
+    - '\bCLSD\s+TO\s+([A-Z]{0,2}V-?22|F-?35B|AV-?8B?|HARRIER)\b'
+  # Order flagged NOTAMs are listed in, on the page (under these headings)
+  # and in the alert. A NOTAM in several categories goes in its highest
+  # group. A group with no categories takes every category not listed
+  # elsewhere (if none has, "Other" is added at the end).
+  priority:
+    - label: Airport closures
+      categories: [airport_closed]
+    - label: Runway closures
+      categories: [runway_closure]
+    - label: Runway length changes
+      categories: [runway_length]
+    - label: Approach restrictions
+      categories: [ils_out, approach_lighting, runway_lighting, rvr_out, navaid_approach, gps]
+    - label: SID/STAR restrictions
+      categories: [sid_star]
+    - label: Other
+      categories: []
   # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
   # at or below this value. 6 = dry; 5 = wet/good.
   rwycc_flag_at_or_below: 4
@@ -356,7 +384,8 @@ atc:
   check_departure: true
   check_arrival: true
   # Ignore NAS Status entries whose text matches any of these regular
-  # expressions (upper case), e.g. closures that only apply to GA.
+  # expressions (upper case), e.g. closures that only apply to GA. The
+  # notams.ignore patterns (VTOL) are applied here as well.
   ignore_patterns:
     - 'NON[ -]?SKED'
     - 'TRANSIENT GA'
