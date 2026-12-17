@@ -4,7 +4,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY pretrip ./pretrip
-COPY config.yaml .
+COPY config.yaml VERSION ./
+# Commit the image was built from, shown in the page footer. The GitHub
+# Actions build passes it; a local build can add --build-arg GIT_SHA=$(git rev-parse HEAD).
+ARG GIT_SHA=""
+ENV GIT_SHA=$GIT_SHA
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data CONFIG_PATH=/app/config.yaml TZ=America/Chicago
 EXPOSE 8080
 CMD ["python", "-m", "pretrip.app"]

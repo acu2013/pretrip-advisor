@@ -55,6 +55,14 @@ def approach_outages(approach, raw_notams, start, end, ncfg):
         cats = set(n["categories"]) & out_cats
         if not cats:
             continue
+        if cats == {"approach_na"}:
+            # Only the procedures the NOTAM names (kind, Z/Y, SA CAT I...).
+            eff = notam_mod.procedure_na_effect(n["text"], approach)
+            if eff == "out":
+                affecting.append(n["text"])
+            elif eff == "unclear":
+                unclear.append(n["text"])
+            continue
         rwys = notam_mod.runways(n["text"])
         if rwy and rwy in rwys:
             affecting.append(n["text"])
@@ -68,15 +76,18 @@ def approach_outages(approach, raw_notams, start, end, ncfg):
 def approach_warnings(approach, raw_notams, start, end, ncfg):
     """NOTAMs in categories with approach_effect: warn (approach lights,
     RVR, TDZ/centerline lights) on this approach's runway, or naming no
-    runway. These can raise the minimums but don't take the approach out."""
+    runway, and qualified "PROCEDURE NA" NOTAMs for this approach. These
+    can raise the minimums but don't take the approach out."""
     if raw_notams is None:
         return []
     warn_cats = {n for n, e in _effects(ncfg).items() if e == "warn"}
-    if not warn_cats:
-        return []
     rwy = _rwy(approach.get("runway"))
     out = []
     for n in notam_mod.classify(raw_notams, None, ncfg, start=start, end=end):
+        if "approach_na" in n["categories"] and \
+                notam_mod.procedure_na_effect(n["text"], approach) == "partial":
+            out.append(n["text"])  # circling NA, NA at night, NA except...
+            continue
         if not set(n["categories"]) & warn_cats:
             continue
         rwys = notam_mod.runways(n["text"])
@@ -147,8 +158,8 @@ def check_exemption(kind, rep, leg, cfg, approaches, raw_notams, ncfg):
                else f"No operational {want} approach")
     if usable:
         for text in approach_warnings(usable, raw_notams, start, end, ncfg)[:3]:
-            tests.append(("WARN", f"{usable['name']}: lighting/RVR NOTAM may raise "
-                                  f"minimums, check the chart: {' '.join(text.split())[:120]}"))
+            tests.append(("WARN", f"{usable['name']}: NOTAM may raise minimums or restrict it, "
+                                  f"check the chart: {' '.join(text.split())[:120]}"))
     return bool(ok), tests
 
 

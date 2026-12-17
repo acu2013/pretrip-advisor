@@ -447,6 +447,21 @@ DEFAULT_EXCLUDE = {
 }
 
 
+# Built-in categories added when config.yaml doesn't list them (an older
+# copy), so they work without editing config.yaml. Listing one in
+# config.yaml (even with severity off) replaces the built-in.
+BUILTIN_CATEGORIES = {
+    # A whole instrument approach not authorized: "IAP ... ILS Z RWY 10R
+    # (SA CAT I), ORIG-C ... PROCEDURE NA." Takes that approach out (only
+    # the procedures the NOTAM names, see procedure_na_effect()).
+    "approach_na": {
+        "severity": "alert",
+        "approach_effect": "out",
+        "patterns": [r"\b(PROCEDURE|PROC|APCH|APPROACH)\s+(NA|N/A|NOT AUTHORIZED)\b"],
+        "exclude": [r"^\W*(STAR|SID|DP|ODP)\b"],
+    },
+}
+
 SEVERITIES = ("alert", "info", "off")
 _RANK = {"alert": 0, "info": 1}
 
@@ -458,7 +473,10 @@ def categories(cfg):
     excludes come from the top-level `exclude` section or DEFAULT_EXCLUDE."""
     top = cfg.get("exclude") or DEFAULT_EXCLUDE
     out = []
-    for name, spec in (cfg.get("categories") or {}).items():
+    specs = dict(cfg.get("categories") or {})
+    for name, spec in BUILTIN_CATEGORIES.items():
+        specs.setdefault(name, spec)
+    for name, spec in specs.items():
         if isinstance(spec, dict):
             pats = spec.get("patterns") or []
             excl = list(spec.get("exclude") or []) + list(top.get(name) or [])
@@ -530,10 +548,111 @@ DEFAULT_PRIORITY = [
     {"label": "Runway closures", "categories": ["runway_closure"]},
     {"label": "Runway length changes", "categories": ["runway_length"]},
     {"label": "Approach restrictions", "categories": [
-        "ils_out", "approach_lighting", "runway_lighting", "rvr_out", "navaid_approach", "gps"]},
+        "approach_na", "ils_out", "approach_lighting", "runway_lighting", "rvr_out", "navaid_approach", "gps"]},
     {"label": "SID/STAR restrictions", "categories": ["sid_star"]},
     {"label": "Other", "categories": []},
 ]
+
+
+# Instrument approaches named in a NOTAM: "ILS Z RWY 10R (SA CAT I)",
+# "RNAV (GPS) Y RWY 26R", "ILS OR LOC/DME RWY 9".
+PROC_RE = re.compile(
+    r"\b(ILS(?:\s+OR\s+LOC(?:/DME)?)?|LOC(?:/DME)?(?:\s+BC)?|LDA(?:/DME)?|SDF|GLS"
+    r"|RNAV\s*\((?:GPS|RNP)\)|RNAV|RNP|GPS|VOR(?:/DME)?|VORTAC|NDB(?:/DME)?|TACAN)"
+    r"(?:\s+([W-Z]))?\s+RWY\s*(\d{1,2}[LRC]?)\b(?:\s*\(([^)]*)\))?")
+_FAMILY = [(r"\b(ILS|LOC|LOCALIZER)\b", "ILS"), (r"\b(RNAV|RNP|GPS)\b", "RNAV"),
+           (r"\bGLS\b", "GLS"), (r"\bLDA\b", "LDA"), (r"\bSDF\b", "SDF"),
+           (r"\bVOR|\bVORTAC\b|\bTACAN\b", "VOR"), (r"\bNDB\b", "NDB")]
+
+# "PROCEDURE NA" with a qualifier only takes away part of the approach
+# (circling, at night, except for some aircraft, from one transition).
+_NA_RE = re.compile(r"(?:\b([A-Z-]+)[ \t]+)?\b(?:PROCEDURE|PROC|APCH|APPROACH)[ \t]+"
+                    r"(?:NA|N/A|NOT AUTHORIZED)\b(?:[ \t]+([A-Z]+))?")
+_NA_PARTIAL_BEFORE = {"CIRCLING", "CIRCLE", "STRAIGHT-IN", "TURN", "MISSED"}
+_NA_PARTIAL_AFTER = {"AT", "EXCEPT", "EXC", "FOR", "WHEN", "BTN", "BETWEEN", "DURING",
+                     "WITHIN", "WI", "IN", "BELOW", "ABOVE", "TO", "FROM", "USING", "WITH",
+                     "ON", "IF", "UNTIL", "AFTER", "BEFORE", "DLY", "DAILY"}
+
+
+def _family(name):
+    for pat, fam in _FAMILY:
+        if re.search(pat, name):
+            return fam
+    return None
+
+
+def _variant(text):
+    """SA1 (SA CAT I), SA23 (SA CAT II/III), CAT23 (CAT II/III) or STD."""
+    t = text.upper()
+    if re.search(r"\bSA\s+CAT\s+II", t):
+        return "SA23"
+    if re.search(r"\bSA\s+CAT\s+I\b", t):
+        return "SA1"
+    if re.search(r"\bCAT\s*(II|III|2|3)\b", t):
+        return "CAT23"
+    return "STD"
+
+
+def procedures(text):
+    """Approaches a NOTAM names, as dicts: family (ILS, RNAV, VOR...),
+    letter (Z, Y or None), runway ('10R'), variant (STD, SA1, SA23, CAT23)."""
+    out = []
+    for m in PROC_RE.finditer(text.upper()):
+        out.append({"family": _family(m.group(1)), "letter": m.group(2),
+                    "runway": m.group(3).lstrip("0"), "variant": _variant(m.group(4) or "")})
+    return out
+
+
+def procedure_na_partial(text):
+    """True if every "PROCEDURE NA" in the text is qualified (circling only,
+    at night, except for...), so the approach itself may still be usable."""
+    found = list(_NA_RE.finditer(text.upper()))
+    if not found:
+        return True
+    return all((m.group(1) in _NA_PARTIAL_BEFORE) or (m.group(2) in _NA_PARTIAL_AFTER)
+               for m in found)
+
+
+def procedure_na_effect(text, approach):
+    """How a "PROCEDURE NA" NOTAM affects one approach from the approach
+    table: "out", "partial" (qualified NA for this approach: a warning),
+    "unclear" (can't tell, don't rely on it) or None (another approach).
+    The approach's name gives its kind, Z/Y letter and SA CAT I / SA CAT
+    II/III / CAT II/III variant (type CAT II/III counts as CAT II/III)."""
+    rwy = str(approach.get("runway") or "").upper().lstrip("0")
+    name = str(approach.get("name") or "").upper()
+    typ = str(approach.get("type") or "").upper().replace(" ", "")
+    fam = _family(name) or ("ILS" if typ in ("CATI", "CATII/III") else None)
+    letter = (re.search(r"\b([W-Z])\s+RWY\b", name) or [None, None])[1]
+    variant = _variant(name)
+    if variant == "STD" and typ == "CATII/III":
+        variant = "CAT23"
+    procs = procedures(text)
+    if not procs:
+        rws = runways(text)
+        if rwy and rws and rwy not in rws:
+            return None
+        return "unclear"
+    if not rwy:
+        return "unclear"
+    result = None
+    for p in procs:
+        if p["runway"] != rwy:
+            continue
+        if fam and p["family"] and fam != p["family"]:
+            continue
+        if letter and p["letter"] and letter != p["letter"]:
+            continue
+        if p["variant"] == variant:
+            result = "out"
+            break
+        if p["variant"] == "STD" and variant == "CAT23":
+            # A plain "ILS RWY 10R ... PROCEDURE NA" may or may not cover the
+            # separate CAT II/III chart.
+            result = "unclear"
+    if result and procedure_na_partial(text):
+        return "partial"
+    return result
 
 
 def priority_groups(cfg):
@@ -561,6 +680,22 @@ def priority_of(categories, groups):
         if g and (best is None or g[0] < best[0]):
             best = g
     return (best[0], best[1]) if best else (len(groups) + 1, "Other")
+
+
+def departure_settings(cfg):
+    """notams.departure from config.yaml (the whole config), with defaults:
+    flag departure-airport NOTAMs from departure to 60 min after."""
+    d = ((cfg.get("notams") or {}).get("departure")) or {}
+    return {"enabled": d.get("enabled", True) is not False,
+            "before": float(d.get("window_before_departure_minutes", 0)),
+            "after": float(d.get("window_after_departure_minutes", 60))}
+
+
+def origin_needed(cfg):
+    """Whether a leg's departure airport NOTAMs are needed (the departure
+    NOTAM list or the takeoff alternate check)."""
+    return departure_settings(cfg)["enabled"] or \
+        bool((cfg.get("takeoff_alternate") or {}).get("enabled", False))
 
 
 def active(notams, start, end):

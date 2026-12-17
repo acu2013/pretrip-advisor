@@ -108,7 +108,7 @@ def evaluate_taf(taf, eta, cfg):
     start = eta - timedelta(minutes=cfg["window_before_eta_minutes"])
     end = eta + timedelta(minutes=cfg["window_after_eta_minutes"])
     result = {"status": OK, "reasons": [], "window": (start, end), "beyond_taf": False,
-              "min_ceiling": None, "min_vis": None, "ts": []}
+              "min_ceiling": None, "min_vis": None, "ts": [], "periods": []}
     if not taf:
         result["status"] = UNKNOWN
         result["reasons"].append("No TAF for this airport")
@@ -138,27 +138,37 @@ def evaluate_taf(taf, eta, cfg):
                 vis = carried_vis if vis is None else vis
                 ceil = carried_ceil if ceil is None and not g.get("clouds") else ceil
             carried_vis, carried_ceil = vis, ceil
+        label = _label(g, change)
+        # One entry per TAF group, in order, for coloring the TAF text.
+        period = {"label": label, "from": g_from, "to": g_to, "in_window": False,
+                  "status": None, "why": [], "counted": True}
+        result["periods"].append(period)
         if g_to <= start or g_from >= end:
             continue
-        label = _label(g, change)
-        for code in thunderstorms(g.get("wxString"), cfg):
+        period["in_window"] = True
+        ts_codes = thunderstorms(g.get("wxString"), cfg)
+        for code in ts_codes:
             result["ts"].append(f"{label} {g_from:%d%H%MZ}-{g_to:%d%H%MZ}: {code}")
         mode = None
         if change == "TEMPO" and not g.get("probability"):
             mode = cfg.get("tempo", "count")
         elif is_temp:
             mode = cfg.get("prob", "count")
+        status, why = _classify(ceil, vis, cfg)
+        if mode == "near" and status == ALT:
+            status = NEAR
+        period.update(status=status, why=list(why), counted=mode != "ignore")
+        if ts_codes:
+            period["status"] = ALT
+            period["why"].append("thunderstorms " + " ".join(ts_codes))
         if mode == "ignore":
             continue
         if ceil is not None:
             ceils.append(ceil)
         if vis is not None:
             viss.append(vis)
-        status, why = _classify(ceil, vis, cfg)
         if status == OK:
             continue
-        if mode == "near" and status == ALT:
-            status = NEAR
         result["reasons"].append(
             f"{label} {g_from:%d%H%MZ}-{g_to:%d%H%MZ}: {', '.join(why)} ({status.lower()})")
         result["status"] = max(result["status"], status, key=RANK.get)
@@ -192,3 +202,31 @@ def metar_summary(m):
     if not m:
         return None
     return m.get("rawOb")
+
+
+# Start of each TAF change group in the raw text. A TEMPO right after
+# PROB30/PROB40 belongs to that PROB group.
+_GROUP_START = re.compile(r"(?<!\S)(?:FM\d{6}|BECMG(?=\s)|PROB\d{2}(?=\s)|(?<!PROB\d\d\s)TEMPO(?=\s))")
+
+
+def taf_segments(raw, periods):
+    """Split the raw TAF into its groups and pair each with the matching
+    period from evaluate_taf() (same order). Returns a list of
+    {"text", "period"} (period None for remarks), or None when the groups
+    can't be matched up (then the TAF is shown plain)."""
+    if not raw or not periods:
+        return None
+    body, rmk = raw, None
+    i = raw.find(" RMK ")
+    if i >= 0:
+        body, rmk = raw[:i], raw[i + 1:]
+    starts = [0] + [m.start() for m in _GROUP_START.finditer(body)]
+    starts = sorted(set(starts))
+    parts = [body[a:b].strip() for a, b in zip(starts, starts[1:] + [len(body)])]
+    parts = [p for p in parts if p]
+    if len(parts) != len(periods):
+        return None
+    out = [{"text": t, "period": p} for t, p in zip(parts, periods)]
+    if rmk:
+        out.append({"text": rmk.strip(), "period": None})
+    return out

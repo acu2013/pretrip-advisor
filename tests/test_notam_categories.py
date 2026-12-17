@@ -59,7 +59,7 @@ def severity(text):
     ("SVC ATIS U/S", ["tower_atis"]),
     ("NAV ATL VORTAC U/S", ["navaid_approach"]),
     ("IAP HARTSFIELD - JACKSON ATLANTA INTL, ATLANTA, GA.\nRNAV (GPS) Y RWY 26R, AMDT 2...\n"
-     "PROCEDURE NA.", ["navaid_approach"]),
+     "PROCEDURE NA.", ["approach_na"]),
     ("STAR HARTSFIELD-JACKSON ATLANTA INTL, ATLANTA, GA.\nCHPPR FOUR ARRIVAL (RNAV)...\n"
      "CROSS JJEDI AT OR ABOVE FL240. ALL OTHER DATA REMAINS AS PUBLISHED.", ["sid_star"]),
     ("NAV GPS (INCLUDING WAAS, GBAS) MAY NOT BE AVBL WI A 210NM RADIUS", ["gps"]),
@@ -144,7 +144,7 @@ def test_approach_effect_out_takes_approach_out():
     "STAR DENVER INTL. PROCEDURE NA EXCEPT FOR AIRCRAFT EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS",
 ])
 def test_na_except_equipped_ignored(text):
-    assert "navaid_approach" not in cats(text)
+    assert "approach_na" not in cats(text)
 
 
 @pytest.mark.parametrize("text", [
@@ -155,7 +155,8 @@ def test_na_except_equipped_ignored(text):
     "CIRCLING PROCEDURE NA.",
 ])
 def test_other_na_still_flagged(text):
-    assert "navaid_approach" in cats(text)
+    assert "approach_na" in cats(text)
+    assert severity(text) == "alert"
 
 
 def test_missing_equipped_list_uses_defaults():
@@ -163,13 +164,13 @@ def test_missing_equipped_list_uses_defaults():
     and radio altimeter exceptions."""
     cfg = {k: v for k, v in CFG.items() if k != "equipped"}
     text = "IAP X.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER."
-    assert "navaid_approach" not in cats(text, cfg)
+    assert "approach_na" not in cats(text, cfg)
 
 
 def test_empty_equipped_list_turns_it_off():
     cfg = dict(CFG, equipped=[])
     text = "IAP X.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER."
-    assert "navaid_approach" in cats(text, cfg)
+    assert "approach_na" in cats(text, cfg)
 
 
 def test_excepted_notam_still_in_full_list():

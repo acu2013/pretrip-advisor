@@ -49,3 +49,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Shown in the page footer with the VERSION file: 0.11.0+3f2c1ab
+          build-args: |
+            GIT_SHA=${{ github.sha }}
