@@ -352,6 +352,12 @@ def categories(cfg):
     return out
 
 
+def active(notams, start, end):
+    """NOTAMs in effect at any time between start and end (no end = PERM)."""
+    return [n for n in notams if n["text"]
+            and not (n["start"] and n["start"] > end) and not (n["end"] and n["end"] < start)]
+
+
 def classify(notams, eta, cfg, start=None, end=None):
     """Keep NOTAMs that match a category and are active around ETA (or
     between start and end when given). Returns dicts: number, text,
