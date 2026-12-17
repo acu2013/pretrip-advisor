@@ -201,20 +201,47 @@ How it works: the app gets a bearer token from `<host>/v1/auth/token`
 memory until a minute before it expires, and gets a new one if the API
 rejects it. It asks `GET <NMS_BASE_URL>/notams?location=KATL` with
 `nmsResponseFormat: GEOJSON`, and if a US ICAO code finds nothing it asks
-again with the FAA identifier (`ATL`). Answers are cached for 10 minutes and
-requests are spaced at least a second apart (the test environment's limit);
-`NMS_CACHE_SECONDS` and `NMS_MIN_INTERVAL_SECONDS` change those. Cancelled
-NOTAMs and their NOTAMC records are dropped, and for US airports the
-international-format duplicates are hidden (the FAA FAQ says each one
-repeats a domestic NOTAM).
+again with the FAA identifier (`ATL`); whichever worked is remembered per
+airport, so later lookups take one pull. Cancelled NOTAMs and their NOTAMC
+records are dropped, and for US airports the international-format duplicates
+are hidden (the FAA FAQ says each one repeats a domestic NOTAM).
 
-**Before switching to production:** the FAA FAQ lists the production limit
-as one data pull every 3 minutes (more needs FAA approval), and rate-limit
-violations come back as HTTP 429. Per-airport lookups like this app's fit
-the test environment's one-per-second limit; for production, ask the FAA
-whether a few per-airport lookups per leg are acceptable, or set
-`NMS_MIN_INTERVAL_SECONDS=180` and a long `NMS_CACHE_SECONDS`. A 429 shows as
-"NOTAMs unavailable" on that leg rather than breaking anything.
+#### Rate limit (staging 1 per second, production 1 per 3 minutes)
+
+The FAA allows one data pull, for one airport, per second on the test
+environment and one every 3 minutes in production (HTTP 429 if exceeded).
+The app follows `NMS_BASE_URL`: on the staging host it spaces pulls 1.1 s
+apart, on any other host 185 s (3 min plus a 5 s margin). Nothing else
+changes when you switch to production. Settings are under `notams: fetch:`
+in `config.yaml`; all are optional.
+
+- **One limiter for everything.** Alerts, the status page, "Check anyway",
+  test flights and `python -m pretrip.notams` all take their pulls from one
+  limiter. Its state is in `data/nms_rate.json`, so the limit holds across
+  restarts and between the app and the console check.
+- **Pulls start early for each alert.** Every leg with an alert coming up
+  needs its destination NOTAMs (and departure NOTAMs, with the takeoff
+  alternate check on). The scheduler lays those pulls out backwards from the
+  alert time, one per 3 min, finishing `prefetch_margin_minutes` (2) before
+  the alert. A city pair starts about 5 min early, or about 11 min the very
+  first time an airport is seen (it may take the ICAO and FAA identifier
+  lookups). Several alerts close together start earlier still.
+- **Shared per airport.** One pull serves every alert at that airport within
+  `alert_max_age_minutes` (15), so back-to-back legs through the same
+  airport don't pull it twice. Answers are cached in `data/notam_cache/`.
+- **Manual checks never go over.** The page and "Check anyway" reuse an
+  airport's NOTAMs for `cache_minutes` (30). When a new pull isn't allowed,
+  the leg shows "NOTAMs unavailable: rate limited (FAA allows one NOTAM pull
+  every 3m 05s), retry in 2m 10s". Slots about to be used for an alert are
+  reserved, so a page view can't make an alert late.
+- **Failures.** A 429 stops all pulls for 2x the spacing, doubling on each
+  repeat up to `backoff_max_seconds` (15 min). Other failures retry that
+  airport after `retry_after_failure_seconds`. If an alert's NOTAMs still
+  aren't in at alert time (after a restart, say), the alert waits up to
+  `alert_wait_minutes` (10), then goes out with "NOTAMs unavailable".
+
+The status page shows the spacing in use and the next scheduled pull, and
+alerts say when the destination NOTAMs were pulled.
 
 NOTAMs for the destination feed the runway closure / ILS-GS / RWYCC flags,
 the Exemption 10332 approach availability test and the Canadian runway

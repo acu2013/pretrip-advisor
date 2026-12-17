@@ -162,6 +162,9 @@ def alert_text(rep):
             tag = "" if n.get("severity", "alert") == "alert" else "info "
             lines.append(f"  {tag}[{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
                          f"{' '.join(n['text'].split())[:200]}")
+    when = notams.fetched_at(airports.icao(leg.dest)) if notams.provider() == "nms" else None
+    if when and rep.get("notam_status") == "ok":
+        lines.append(f"  (NOTAMs pulled {datetime.fromtimestamp(when, timezone.utc):%H%MZ})")
     for apt, evs in rep["atc"].items():
         for e in evs:
             lines.append(f"ATC {apt}: {e['type']} {e['details']}")

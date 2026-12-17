@@ -122,6 +122,30 @@ notams:
   # Only NOTAMs active within this window around ETA are shown.
   window_before_eta_minutes: 60
   window_after_eta_minutes: 60
+  # How NOTAMs are pulled from the FAA NMS-API. The FAA allows one pull
+  # (one airport) per second on the test environment and one every 3
+  # minutes in production. The app picks the right spacing from
+  # NMS_BASE_URL, so switching to production needs no change here.
+  fetch:
+    # auto = 1.1 s on the staging host, 185 s (3 min + 5 s margin) on any
+    # other host. A number sets it, but production never goes below
+    # production_min_seconds.
+    min_seconds_between_pulls: auto
+    production_min_seconds: 180   # lower only if the FAA approves a faster rate
+    # Pulls for an alert are scheduled backwards from the alert time and
+    # finish this long before it (a city pair starts ~8 min early in production).
+    prefetch_margin_minutes: 2
+    # One pull serves every alert at that airport within this long after it.
+    alert_max_age_minutes: 15
+    # The status page and "check anyway" reuse an airport's NOTAMs this long,
+    # and show "rate limited, retry in X" rather than going over the limit.
+    cache_minutes: 30
+    # If an alert's NOTAMs are still coming (restart, failed pull), hold the
+    # alert up to this long, then send it with "NOTAMs unavailable".
+    alert_wait_minutes: 10
+    retry_after_failure_seconds: 60
+    backoff_max_seconds: 900      # longest pause after repeated HTTP 429s
+    plan_hours_ahead: 6
   # Each category has:
   #   severity: alert = shown, flagged, and sends the alert when
   #                     alerts.send is "issues"

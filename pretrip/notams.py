@@ -13,6 +13,7 @@ Check the connection from the container console with:
   python -m pretrip.notams KATL
 """
 import base64
+import contextlib
 import logging
 import os
 import re
@@ -25,6 +26,7 @@ from urllib.parse import urlsplit
 import requests
 
 from . import http
+from . import notam_store as store
 
 log = logging.getLogger(__name__)
 
@@ -36,26 +38,31 @@ LEGACY_API = "https://external-api.faa.gov/notamapi/v1/notams"
 RWY_RE = re.compile(r"\bRWY\s*(\d{1,2}[LRC]?(?:\s*/\s*\d{1,2}[LRC]?)?)\b")
 RWYCC_RE = re.compile(r"\b([0-6])/([0-6])/([0-6])\b")
 
-def _num_env(name, default):
-    try:
-        return float(os.environ.get(name) or default)
-    except ValueError:
-        return default
-
-
-# Reuse an airport's NOTAMs this long, and space requests at least this far
-# apart. Staging allows one request per second (FAA NMS FAQ).
-NMS_CACHE_SECONDS = _num_env("NMS_CACHE_SECONDS", 600)
-NMS_MIN_INTERVAL = _num_env("NMS_MIN_INTERVAL_SECONDS", 1.1)
+# Rate limit and cache settings live in config.yaml (notams.fetch); see
+# notam_store.py. Every pull goes through one shared limiter.
+NotamError = store.NotamError
+RateLimited = store.RateLimited
+GRACE_SECONDS = 15 * 60  # a pull made for an alert is still used this long after it
 
 _token = {"value": None, "expires": 0}
-_cache = {}
-_lock = threading.Lock()
-_last_call = [0.0]
+_ctx = threading.local()
 
 
-class NotamError(RuntimeError):
-    """A NOTAM fetch failed; the message is safe to show on the page."""
+@contextlib.contextmanager
+def scheduled():
+    """Pulls made inside this block are for an alert: they may use the
+    slots reserved for alerts."""
+    prev = getattr(_ctx, "scheduled", False)
+    _ctx.scheduled = True
+    try:
+        yield
+    finally:
+        _ctx.scheduled = prev
+
+
+def configure(ncfg):
+    """Apply config.yaml's `notams` section (its `fetch` part) to the limiter."""
+    return store.configure((ncfg or {}).get("fetch"), nms_base_url())
 
 
 def provider():
@@ -132,20 +139,15 @@ def _nms_token(force=False):
     return value
 
 
-def _throttle():
-    wait = _last_call[0] + NMS_MIN_INTERVAL - time.time()
-    if wait > 0:
-        time.sleep(wait)
-    _last_call[0] = time.time()
-
-
-def _nms_get(location):
+def _nms_get(location, sched=False):
+    """One data pull. Takes a slot from the shared limiter first, so it
+    raises RateLimited instead of ever going over the FAA's limit."""
     url = nms_base_url() + "/notams"
     for attempt in (0, 1):
         headers = {"Authorization": f"Bearer {_nms_token(force=attempt == 1)}",
                    "nmsResponseFormat": "GEOJSON", "Accept": "application/json",
                    "User-Agent": http.USER_AGENT}
-        _throttle()
+        store.limiter.acquire(scheduled=sched)
         try:
             r = requests.get(url, params={"location": location}, headers=headers, timeout=30)
         except requests.RequestException as e:
@@ -155,11 +157,14 @@ def _nms_get(location):
         if r.status_code in (401, 403):
             raise NotamError(f"NOTAM request refused ({_short(r)})")
         if r.status_code == 429:
-            raise NotamError("NOTAM API rate limit hit, will retry on the next check")
+            wait = store.limiter.too_many()
+            raise NotamError("NOTAM API rate limit hit (HTTP 429), no pulls for "
+                             f"{store.fmt_wait(wait)}")
         if r.status_code == 408:
-            raise NotamError("NOTAM API timed out, will retry on the next check")
+            raise NotamError("NOTAM API timed out, will retry")
         if not r.ok:
             raise NotamError(f"NOTAM request failed ({_short(r)})")
+        store.limiter.success()
         if r.status_code == 204 or not r.content.strip():
             return []
         try:
@@ -195,26 +200,80 @@ def features(data):
     return []
 
 
-def _nms_fetch(icao):
-    """NOTAMs for an airport. US domestic NOTAMs are keyed by the FAA
-    identifier (ATL), so try that too when the ICAO code (KATL) finds none."""
+def _faa_ident(icao):
+    """KATL -> ATL, PANC -> ANC; None when there is no separate FAA identifier."""
+    return icao[1:] if len(icao) == 4 and icao[0] in "KP" else None
+
+
+def _idents(icao, entry):
+    """Locations to ask for. US domestic NOTAMs may be keyed by the FAA
+    identifier (ATL), so an airport we haven't seen yet may take two pulls;
+    the one that worked is remembered."""
+    faa = _faa_ident(icao)
+    known = (entry or {}).get("ident")
+    if not faa or known == "icao":
+        return [icao]
+    if known == "faa" or (entry or {}).get("probe") == "icao_empty":
+        return [faa]
+    return [icao, faa]
+
+
+def pulls_needed(icao):
+    """Data pulls a fresh fetch of this airport will take (1 or 2)."""
     icao = icao.upper()
-    with _lock:
-        hit = _cache.get(icao)
-        if hit and time.time() - hit[0] < NMS_CACHE_SECONDS:
-            return hit[1]
-        items = _nms_get(icao)
-        if not items and len(icao) == 4 and icao[0] in "KP":
-            items = _nms_get(icao[1:])
-        _cache[icao] = (time.time(), items)
-        return items
+    return len(_idents(icao, store.cache.get(icao)))
+
+
+def fresh(entry, max_age, now=None):
+    now = now or time.time()
+    return bool(entry and entry.get("items") is not None and
+                (now - entry["fetched"] < max_age or now <= entry.get("serves_until", 0) + GRACE_SECONDS))
+
+
+def _nms_fetch(icao, sched=False, force=False, serves_until=0):
+    icao = icao.upper()
+    s = store.settings()
+    now = time.time()
+    entry = store.cache.get(icao)
+    if not force and fresh(entry, s["cache_minutes"] * 60, now):
+        return entry["items"]
+    if entry and entry.get("error") and now - entry.get("error_at", 0) < s["retry_after_failure_seconds"]:
+        wait = entry["error_at"] + s["retry_after_failure_seconds"] - now
+        raise NotamError(f"{entry['error']}; retry in {store.fmt_wait(wait)}")
+    idents = _idents(icao, entry)
+    for i, loc in enumerate(idents):
+        try:
+            items = _nms_get(loc, sched)
+        except RateLimited:
+            raise
+        except NotamError as e:
+            store.cache.update(icao, error=str(e), error_at=time.time())
+            raise
+        last = i == len(idents) - 1
+        if items or last:
+            ident = "faa" if (loc != icao and items) else "icao"
+            store.cache.put(icao, items, serves_until=serves_until, ident=ident)
+            return items
+        store.cache.update(icao, probe="icao_empty")  # FAA identifier next
+    return []
+
+
+def fetched_at(icao):
+    """When this airport's cached NOTAMs were pulled (epoch seconds), or None."""
+    e = store.cache.get(icao.upper())
+    return e["fetched"] if e and e.get("items") is not None else None
+
+
+def prefetch(icao, serves_until):
+    """Pull now for an upcoming alert (used by the scheduler)."""
+    return _nms_fetch(icao, sched=True, force=True, serves_until=serves_until)
 
 
 def fetch(icao):
     """Return a list of raw NOTAM records (dicts) for an airport."""
     p = provider()
     if p == "nms":
-        return _nms_fetch(icao)
+        return _nms_fetch(icao, sched=getattr(_ctx, "scheduled", False))
     if p == "legacy":
         cid, secret = _creds()
         data = http.get_json(LEGACY_API, params={"icaoLocation": icao, "pageSize": 1000},
@@ -397,22 +456,30 @@ def main(argv):
     if provider() == "none":
         print("NOTAM_PROVIDER is none: set it to nms (or legacy) first")
         return 2
+    try:
+        from .config import load
+        ncfg = load()["notams"]
+    except Exception as e:  # config missing: defaults, and no flag preview
+        print(f"(config.yaml not loaded, no flag preview: {e})")
+        ncfg = None
     if provider() == "nms":
+        s = configure(ncfg)
         print(f"NMS base {nms_base_url()}, token {nms_token_url()}")
+        print(f"{'Staging' if s['staging'] else 'Production'}: at most one NOTAM pull every "
+              f"{store.fmt_wait(s['interval'])}, shared with the running app; answers "
+              f"reused for {s['cache_minutes']:g} min")
     for icao in argv or ["KATL"]:
         try:
             ns = get(icao)
         except Exception as e:
             print(f"{icao}: NOTAMs unavailable: {e}")
             return 1
-        print(f"{icao}: {len(ns)} NOTAMs")
+        when = fetched_at(icao) if provider() == "nms" else None
+        age = f" (pulled {store.fmt_wait(time.time() - when)} ago)" if when else ""
+        print(f"{icao}: {len(ns)} NOTAMs{age}")
         for n in ns[:5]:
             print(f"  {n['number']} {_one_line(n['text'])}")
-        try:
-            from .config import load
-            ncfg = load()["notams"]
-        except Exception as e:  # config missing: skip the flag preview
-            print(f"  (config.yaml not loaded, no flag preview: {e})")
+        if ncfg is None:
             continue
         now = datetime.now(timezone.utc)
         hits = classify(ns, None, ncfg, start=now, end=now + timedelta(hours=24))
