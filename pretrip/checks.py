@@ -12,7 +12,8 @@ def check_leg(leg, cfg):
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
            "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off",
-           "notams_all": None, "notams_total": None, "origin_notams_all": None}
+           "notams_all": None, "notams_total": None, "origin_notams_all": None,
+           "notams_pulled": None, "notam_retry_at": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -37,6 +38,11 @@ def check_leg(leg, cfg):
                 leg.arr + timedelta(minutes=ncfg["window_after_eta_minutes"]))
             rep["notams_total"] = len(raw_notams)
             rep["notam_status"] = "ok"
+            rep["notams_pulled"] = notams.fetched_at(dest_icao) if notams.provider() == "nms" else None
+        except notams.RateLimited as e:
+            # Not an error: the rate limit says when it can be pulled.
+            rep["notam_status"] = "pending"
+            rep["notam_retry_at"] = e.retry_at
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
             rep["notam_status"] = "unavailable"
@@ -84,10 +90,13 @@ def check_leg(leg, cfg):
 def check_takeoff(leg, cfg):
     icao = airports.icao(leg.origin)
     taf, metar = weather.fetch_taf(icao), weather.fetch_metar(icao)
-    raw, note = None, None
+    raw, note, pending_at = None, None, None
     if notams.provider() != "none":
         try:
             raw = notams.get(icao)
+        except notams.RateLimited as e:
+            pending_at = e.retry_at
+            note = f"NOTAMs for {leg.origin} not pulled yet (rate limit), approaches unverified"
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", icao, e)
             note = f"NOTAMs unavailable for {leg.origin}: {e}"
@@ -99,6 +108,7 @@ def check_takeoff(leg, cfg):
             leg.dep + timedelta(minutes=tcfg["window_after_departure_minutes"]))
     if note:
         out["notes"].append(note)
+    out["notam_retry_at"] = pending_at
     out["metar"] = weather.metar_summary(metar)
     return out
 
@@ -165,6 +175,8 @@ def alert_text(rep):
         lines += [f"  {r}" for r in t["reasons"] + t["notes"]]
     if rep.get("notam_status") == "unavailable":
         lines.append(f"NOTAMs {leg.dest}: UNAVAILABLE (see below)")
+    elif rep.get("notam_status") == "pending":
+        lines.append(f"NOTAMs {leg.dest}: NOT PULLED YET (rate limit), check the page")
     elif rep["notams"] is None:
         lines.append("NOTAMs: not checked")
     elif rep["notams"]:

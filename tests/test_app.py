@@ -111,3 +111,32 @@ def test_approach_table_on_page(client, monkeypatch):
 
     client.post("/approaches/0/delete", data={"key": approaches.key("DEN", "ILS RWY 16R")})
     assert approaches.entries() == []
+
+
+def test_rate_limited_page_counts_down_and_reloads(client, monkeypatch):
+    """NOTAMs still waiting for the rate limit: the page names the airport,
+    counts down (never 0s), reloads itself and has a retry link that keeps
+    ?all=1."""
+    import time
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    seen = []
+
+    def page_pull(icaos):
+        seen.append(list(icaos))
+        return {"KATL": time.time() + 0.2}
+    monkeypatch.setattr(notams, "page_pull", page_pull)
+    page = client.get("/?all=1").get_data(as_text=True)
+    assert seen == [["KDEN", "KATL"]]
+    assert "NOTAMs not pulled yet for ATL" in page
+    assert 'id="notam-cd">2s<' in page or 'id="notam-cd">1s<' in page
+    assert "location.reload()" in page
+    assert 'href="/?all=1">Retry now' in page
+    assert "retry in 0s" not in page
+    testflights.remove(0)
+
+
+def test_no_pending_no_reload(client, monkeypatch):
+    monkeypatch.setattr(notams, "page_pull", lambda icaos: {})
+    page = client.get("/").get_data(as_text=True)
+    assert "location.reload()" not in page

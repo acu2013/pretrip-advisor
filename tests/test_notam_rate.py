@@ -287,6 +287,83 @@ def test_page_shows_rate_limit_message(api):
          mock.patch.object(checks.weather, "fetch_metar", return_value=None), \
          mock.patch.object(checks.atc, "fetch", return_value=[]):
         rep = checks.check_leg(l, cfg)
-    assert rep["notam_status"] == "unavailable"
-    assert any("NOTAMs unavailable for RSW: rate limited" in e and "retry in" in e
-               for e in rep["errors"])
+    assert rep["notam_status"] == "pending"
+    assert rep["notam_retry_at"] > api["clock"].t
+    assert not any("NOTAMs" in e for e in rep["errors"])
+    assert "NOTAMs RSW: NOT PULLED YET" in checks.alert_text(rep)
+    assert "ATL not pulled yet (rate limit)" in " ".join(rep["takeoff"]["notes"])
+
+
+def test_wait_never_shown_as_zero():
+    assert notam_store.fmt_wait(0.3) == "1s"
+    assert notam_store.fmt_wait(0.0) == "0s"
+    assert notam_store.fmt_wait(59.2) == "1m 00s"
+    assert "retry in 1s" in str(notams.RateLimited(0.2))
+
+
+# --- page pulls ----------------------------------------------------------
+
+def page_round(api, wanted):
+    """One page view: pull what's allowed, then read every airport from the
+    cache the way the page does. Returns (pending, airports served)."""
+    pending = notams.page_pull(wanted)
+    served = []
+    with notams.cached_only():
+        for icao in wanted:
+            try:
+                notams.get(icao)
+                served.append(icao)
+            except notams.RateLimited:
+                assert icao in pending
+    return pending, served
+
+
+def test_page_pulls_airports_in_order_none_lost(api):
+    """Production: one airport per page view, in leg order (DEN, ATL for
+    leg 1, then MSP, DEN for leg 2), and the page reloads when the next
+    slot is free until all are in."""
+    wanted = ["KDEN", "KATL", "KMSP", "KDEN"]
+    known("KDEN", "KATL", "KMSP")
+    rounds = []
+    for _ in range(10):
+        pending, served = page_round(api, wanted)
+        rounds.append(list(pending))
+        if not pending:
+            break
+        wait = min(pending.values()) - api["clock"].t
+        assert wait >= 1  # never "retry in 0s"
+        api["clock"].t += wait + 1
+    assert [p[1] for p in api["pulls"]] == ["KDEN", "KATL", "KMSP"]
+    assert rounds == [["KATL", "KMSP"], ["KMSP"], []]
+    assert served == wanted
+
+
+def test_page_waits_out_staging_spacing(api, monkeypatch):
+    """Staging allows a pull every 1.1 s: the page waits for it instead of
+    giving up on the second airport (the 'rate limited for ATL' case)."""
+    notams.configure({"min_seconds_between_pulls": 1.1})
+    monkeypatch.setenv("NMS_BASE_URL", notams.NMS_STAGING)
+    notams.configure({})
+    known("KDEN", "KATL")
+
+    def sleep(sec):
+        api["clock"].t += sec
+    monkeypatch.setattr(notams, "_sleep", sleep)
+    pending, served = page_round(api, ["KDEN", "KATL"])
+    assert pending == {} and served == ["KDEN", "KATL"]
+    assert [p[1] for p in api["pulls"]] == ["KDEN", "KATL"]
+
+
+def test_page_pulls_missing_before_stale(api):
+    """An airport with nothing yet goes before refreshing an old copy, so a
+    long list can't starve the last airport."""
+    known("KATL", "KDEN")
+    notams.get("KATL")
+    api["clock"].t += 3600  # ATL now out of date
+    pending, served = page_round(api, ["KATL", "KDEN"])
+    assert [p[1] for p in api["pulls"]] == ["KATL", "KDEN"]
+    assert pending == {} and served == ["KATL", "KDEN"]
+    api["clock"].t += 3600  # both out of date: oldest first, the other keeps its copy
+    pending, served = page_round(api, ["KDEN", "KATL"])
+    assert [p[1] for p in api["pulls"]][-1] == "KATL"
+    assert pending == {} and served == ["KDEN", "KATL"]

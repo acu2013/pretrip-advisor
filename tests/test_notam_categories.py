@@ -158,8 +158,16 @@ def test_other_na_still_flagged(text):
     assert "navaid_approach" in cats(text)
 
 
-def test_no_equipped_list_keeps_old_behaviour():
+def test_missing_equipped_list_uses_defaults():
+    """An older config.yaml without notams.equipped still ignores RNAV/GPS
+    and radio altimeter exceptions."""
     cfg = {k: v for k, v in CFG.items() if k != "equipped"}
+    text = "IAP X.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER."
+    assert "navaid_approach" not in cats(text, cfg)
+
+
+def test_empty_equipped_list_turns_it_off():
+    cfg = dict(CFG, equipped=[])
     text = "IAP X.\nPROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER."
     assert "navaid_approach" in cats(text, cfg)
 
@@ -193,3 +201,59 @@ def test_sid_star_unusable_or_restriction_changed(text):
 ])
 def test_sid_star_minor_changes_not_flagged(text):
     assert "sid_star" not in cats(text)
+
+
+# Andy's DEN NOTAM (2026-12-17), exactly as shown on the page and as one line.
+# The transitions are NA except for RNAV/GPS aircraft (we always are), and
+# "ALS" is the Alamosa VORTAC, not approach lights.
+DEN_PIKES = ("SID DENVER INTL, DENVER, CO.\nPIKES THREE DEPARTURE...\n"
+             "ALAMOSA TRANSITION, BINKE TRANSITION NA EXCEPT FOR AIRCRAFT EQUIPPED WITH "
+             "SUITABLE RNAV SYSTEM WITH GPS,\nALS VORTAC OUT OF SERVICE. 2608121801-2703241801EST")
+
+
+@pytest.mark.parametrize("text", [DEN_PIKES, " ".join(DEN_PIKES.split())])
+def test_den_pikes_sid_not_flagged(text):
+    assert cats(text) == []
+
+
+def test_den_pikes_not_flagged_with_config_missing_equipped():
+    cfg = {k: v for k, v in CFG.items() if k != "equipped"}
+    assert cats(DEN_PIKES, cfg) == []
+
+
+def test_equipped_exception_stops_at_comma():
+    """Only the equipment list is dropped, so a non-excepted NA after a
+    comma is still seen."""
+    text = ("SID DENVER INTL. PIKES THREE DEPARTURE... BINKE TRANSITION NA EXCEPT FOR "
+            "AIRCRAFT EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS, ALAMOSA TRANSITION NA.")
+    assert "sid_star" in cats(text)
+
+
+@pytest.mark.parametrize("text", [
+    "SID DENVER INTL. PIKES THREE DEPARTURE... ALS VORTAC OUT OF SERVICE.",
+    "STAR DENVER INTL. LANDR TWO ARRIVAL... HBU VOR/DME U/S.",
+    "SID ATLANTA. VOLNE TWO DEPARTURE... RWY 9 RVR NOT AVBL.",
+    "STAR DENVER. FOO ONE ARRIVAL... MALSR TRANSITION OTS.",
+    "DP ATLANTA INTL. TAKEOFF MINIMUMS... RWY 27R CL LGT OTS ALTERNATE MINIMUMS APPLY.",
+    "IAP DENVER INTL. VOR RWY 34L, AMDT 2... ALS VORTAC OUT OF SERVICE, PROCEDURE NA.",
+])
+def test_procedure_notams_not_tagged_as_lighting_or_navaid(text):
+    got = cats(text)
+    for c in ("approach_lighting", "runway_lighting", "rvr_out"):
+        assert c not in got
+    if not text.startswith("IAP"):
+        assert "navaid_approach" not in got
+
+
+@pytest.mark.parametrize("text", [
+    "ALS VORTAC OUT OF SERVICE",
+    "NAV ALS VORTAC U/S",
+])
+def test_als_navaid_is_not_approach_lighting(text):
+    assert "approach_lighting" not in cats(text)
+    assert "navaid_approach" in cats(text)
+
+
+@pytest.mark.parametrize("text", ["RWY 35 ALS U/S", "RWY 17R ALS OTS"])
+def test_real_als_outage_still_flagged(text):
+    assert "approach_lighting" in cats(text)
