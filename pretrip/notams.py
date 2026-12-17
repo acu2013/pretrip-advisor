@@ -682,6 +682,22 @@ def priority_of(categories, groups):
     return (best[0], best[1]) if best else (len(groups) + 1, "Other")
 
 
+def departure_settings(cfg):
+    """notams.departure from config.yaml (the whole config), with defaults:
+    flag departure-airport NOTAMs from departure to 60 min after."""
+    d = ((cfg.get("notams") or {}).get("departure")) or {}
+    return {"enabled": d.get("enabled", True) is not False,
+            "before": float(d.get("window_before_departure_minutes", 0)),
+            "after": float(d.get("window_after_departure_minutes", 60))}
+
+
+def origin_needed(cfg):
+    """Whether a leg's departure airport NOTAMs are needed (the departure
+    NOTAM list or the takeoff alternate check)."""
+    return departure_settings(cfg)["enabled"] or \
+        bool((cfg.get("takeoff_alternate") or {}).get("enabled", False))
+
+
 def active(notams, start, end):
     """NOTAMs in effect at any time between start and end (no end = PERM)."""
     return [n for n in notams if n["text"]

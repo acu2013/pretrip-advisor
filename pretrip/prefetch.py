@@ -1,7 +1,7 @@
 """Pull NOTAMs ahead of each alert, within the FAA's rate limit.
 
 Each leg that will get an alert needs its destination NOTAMs (and its
-departure NOTAMs when the takeoff alternate check is on) by the alert time.
+departure NOTAMs, for the departure NOTAM list and the takeoff alternate) by the alert time.
 Those needs are grouped per airport (one pull serves every alert within
 alert_max_age_minutes), then laid out backwards from the alert times, one
 pull slot per `interval`, so the last pull lands prefetch_margin_minutes
@@ -42,7 +42,7 @@ def needs(legs, cfg, sent=(), now=None):
     a = cfg["alerts"]
     lead = timedelta(minutes=a["lead_time_minutes"])
     horizon = now + float(store.settings()["plan_hours_ahead"]) * 3600
-    takeoff = (cfg.get("takeoff_alternate") or {}).get("enabled", False)
+    takeoff = notams.origin_needed(cfg)
     out = []
     for leg in legs:
         if leg.deadhead and not a.get("include_deadheads", False):

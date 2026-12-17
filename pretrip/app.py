@@ -108,6 +108,17 @@ pre.closed{color:#c00000;font-weight:700;background:#fde8e8}
 pre.taf{background:#fafafa}.tafp{display:inline-block;padding:0 .2rem;border-radius:3px}.tafo{color:#888}
 table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th{border-bottom:1px solid #ddd;padding:.2rem .4rem;text-align:left}
 </style></head><body>
+{% macro notam_block(apt, heading, when, status, ns_list, hid, all_list, total, pulled) %}
+  {% set flagged = (ns_list or [])|selectattr('severity', 'equalto', 'alert')|list %}
+  {% set info = (ns_list or [])|selectattr('severity', 'equalto', 'info')|list %}
+  <div>NOTAMs {{ heading }}: {% if status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif status == 'pending' %}<span class="WARN">not pulled yet, waiting for the rate limit (see top of page)</span>{% elif ns_list is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}{% if pulled %} <span class="note">(pulled {{ ago(pulled) }} ago)</span>{% endif %}</div>
+  {% set g = namespace(group=none) %}{% for n in flagged %}{% if n.group and n.group != g.group %}{% set g.group = n.group %}<div class="prio">{{ n.group }}</div>{% endif %}<pre{% if n.closure %} class="closed"{% endif %}>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% set hid = hid or {} %}{% if hid %}<div class="note">{{ hid|length }} flagged NOTAM{{ 's' if hid|length != 1 }} for closed runways{{ ' / the closed airport' if 'airport closed' in hid.values()|list }} not shown here (in the full list below).</div>{% endif %}
+  {% if info %}<details><summary class="note">{{ info|length }} info NOTAM{{ 's' if info|length != 1 }} for {{ apt }} (not flagged)</summary>
+  {% for n in info %}<pre class="info">[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}</details>{% endif %}
+  {% if all_list is not none %}<details><summary class="note">All {{ all_list|length }} {{ apt }} NOTAMs in effect around {{ when }} ({{ total }} on file)</summary>
+  {% for n in all_list %}<pre>{{ n.number }} {{ n.text }}{% if n.text in hid %} <span class="note">(hidden: {{ hid[n.text] }})</span>{% endif %}</pre>{% endfor %}</details>{% endif %}
+{% endmacro %}
 <h1>Pre-trip advisor</h1>
 <p class="note"><b>Planning aid only.</b> Not a substitute for your dispatch release,
 official weather, NOTAMs or ATC information.</p>
@@ -211,16 +222,10 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
 {% endfor %}</pre>
   <div class="note">Shaded: groups in the ETA window, each by its own values (1-2-3 rule). Grey: outside the window.</div>
   {% else %}<pre>{{ r.taf_raw }}</pre>{% endif %}{% endif %}
-  {% set flagged = (r.notams or [])|selectattr('severity', 'equalto', 'alert')|list %}
-  {% set info = (r.notams or [])|selectattr('severity', 'equalto', 'info')|list %}
-  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notam_status == 'pending' %}<span class="WARN">not pulled yet, waiting for the rate limit (see top of page)</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}{% if r.notams_pulled %} <span class="note">(pulled {{ ago(r.notams_pulled) }} ago)</span>{% endif %}</div>
-  {% set ns = namespace(group=none) %}{% for n in flagged %}{% if n.group and n.group != ns.group %}{% set ns.group = n.group %}<div class="prio">{{ n.group }}</div>{% endif %}<pre{% if n.closure %} class="closed"{% endif %}>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
-  {% set hid = r.notams_hidden or {} %}{% if hid %}<div class="note">{{ hid|length }} flagged NOTAM{{ 's' if hid|length != 1 }} for closed runways{{ ' / the closed airport' if 'airport closed' in hid.values()|list }} not shown here (in the full list below).</div>{% endif %}
-  {% if info %}<details><summary class="note">{{ info|length }} info NOTAM{{ 's' if info|length != 1 }} for {{ l.dest }} (not flagged)</summary>
-  {% for n in info %}<pre class="info">[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}</details>{% endif %}
-  {% if r.notams_all is not none %}<details><summary class="note">All {{ r.notams_all|length }} {{ l.dest }} NOTAMs in effect around ETA ({{ r.notams_total }} on file)</summary>
-  {% for n in r.notams_all %}<pre>{{ n.number }} {{ n.text }}{% if n.text in hid %} <span class="note">(hidden: {{ hid[n.text] }})</span>{% endif %}</pre>{% endfor %}</details>{% endif %}
-  {% if r.takeoff and r.takeoff.notams_all is defined %}<details><summary class="note">All {{ r.takeoff.notams_all|length }} {{ l.origin }} NOTAMs in effect around departure</summary>
+  {{ notam_block(l.dest, l.dest, 'ETA', r.notam_status, r.notams, r.notams_hidden, r.notams_all, r.notams_total, r.notams_pulled) }}
+  {% set o = r.origin %}{% if o %}
+  {{ notam_block(l.origin, l.origin ~ ' (departure, ' ~ o.window[0].strftime('%H%MZ') ~ '-' ~ o.window[1].strftime('%H%MZ') ~ ')', 'departure', o.status, o.notams, o.hidden, o.all, o.total, o.pulled) }}
+  {% elif r.takeoff and r.takeoff.notams_all is defined %}<details><summary class="note">All {{ r.takeoff.notams_all|length }} {{ l.origin }} NOTAMs in effect around departure</summary>
   {% for n in r.takeoff.notams_all %}<pre>{{ n.number }} {{ n.text }}</pre>{% endfor %}</details>{% endif %}
   {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
     {% if not evs %}no delays reported{% endif %}
@@ -241,8 +246,8 @@ def index():
     check_all = request.args.get("all") == "1"
     legs = [(leg, check_all or leg.dep - now < timedelta(hours=CHECK_HOURS)) for leg in upcoming(c, now)]
     # Pull NOTAMs first, in leg order (each leg's destination, then its
-    # origin for the takeoff alternate), then check every leg from the cache.
-    takeoff_on = (c.get("takeoff_alternate") or {}).get("enabled", False)
+    # origin), then check every leg from the cache.
+    takeoff_on = notams.origin_needed(c)
     wanted = []
     for leg, due in legs:
         if due:

@@ -164,3 +164,70 @@ def test_no_pending_no_reload(client, monkeypatch):
     monkeypatch.setattr(notams, "page_pull", lambda icaos: {})
     page = client.get("/").get_data(as_text=True)
     assert "location.reload()" not in page
+
+
+def test_departure_notams_filtered_like_arrival(client, monkeypatch):
+    monkeypatch.setenv("NOTAM_PROVIDER", "nms")
+
+    def fake(icao):
+        def n(num, text):
+            return {"number": num, "text": text, "start": None, "end": None, "cancelled": False,
+                    "type": "N", "classification": "DOM"}
+        if icao == "KATL":
+            return [n("12/101", "RWY 08L/26R CLSD"), n("12/102", "NAV ILS RWY 08L U/S"),
+                    n("12/103", "SVC ATIS U/S"), n("12/104", "AD AP CLSD TO V-22 VTOL"),
+                    n("12/105", "NAV ILS RWY 27R U/S")]
+        return []
+    monkeypatch.setattr(notams, "get", fake)
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    page = client.get("/?all=1").get_data(as_text=True)
+    dep = page.split("NOTAMs ATL (departure")[1]
+    top = dep.split("All 5 ATL NOTAMs in effect around departure")[0]
+    assert top.index("Runway closures") < top.index('<pre class="closed">[runway_closure] RWY 08L/26R CLSD') \
+        < top.index("Approach restrictions") < top.index("ILS RWY 27R")
+    assert "ILS RWY 08L" not in top and "VTOL" not in top
+    assert "1 flagged NOTAM for closed runways not shown here" in top
+    assert "1 info NOTAM for ATL (not flagged)" in top
+
+
+def test_departure_notams_in_flags_and_alert(monkeypatch):
+    from types import SimpleNamespace
+    from pretrip import checks, config
+    monkeypatch.setenv("NOTAM_PROVIDER", "nms")
+    now = datetime.now(timezone.utc)
+    leg = SimpleNamespace(origin="ATL", dest="DEN", dep=now + timedelta(hours=1),
+                          arr=now + timedelta(hours=3), flight="DL1", deadhead=False,
+                          dep_local=lambda: now, arr_local=lambda: now)
+    start = now + timedelta(hours=1, minutes=30)
+
+    def fake(icao):
+        if icao != "KATL":
+            return []
+        return [{"number": "1", "text": "RWY 9L/27R CLSD", "start": None, "end": None,
+                 "cancelled": False, "type": "N", "classification": "DOM"},
+                # Starts after the departure window (dep + 60 min): not flagged.
+                {"number": "2", "text": "AD AP CLSD", "start": start + timedelta(hours=1), "end": None,
+                 "cancelled": False, "type": "N", "classification": "DOM"}]
+    monkeypatch.setattr(notams, "get", fake)
+    monkeypatch.setattr(weather, "fetch_taf", lambda icao: None)
+    monkeypatch.setattr(weather, "fetch_metar", lambda icao: None)
+    monkeypatch.setattr(atc, "fetch", lambda: [])
+    c = config.load()
+    rep = checks.check_leg(leg, c)
+    assert "ATL NOTAMs: runway closure" in rep["flags"]
+    text = checks.alert_text(rep)
+    assert "NOTAMs ATL (departure):" in text and "RWY 9L/27R CLSD" in text
+    assert "AD AP CLSD" not in text.replace("RWY 9L/27R CLSD", "")
+    c["notams"]["departure"]["enabled"] = False
+    assert checks.check_leg(leg, c)["origin"] is None
+
+
+def test_taf_colored_and_version_footer(client):
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    page = client.get("/?all=1").get_data(as_text=True)
+    assert '<span class="tafp" style="background:#cdeccd"' in page
+    assert "\u2713 OK" in page and "TAF KDEN FAKE" in page
+    from pretrip import version
+    assert f"Pre-trip advisor version {version.get()}" in page

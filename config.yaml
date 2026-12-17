@@ -134,6 +134,15 @@ notams:
   # Only NOTAMs active within this window around ETA are shown.
   window_before_eta_minutes: 60
   window_after_eta_minutes: 60
+  # The departure airport's NOTAMs get the same categories, priority
+  # headings, hiding and info list as the destination's, for this window
+  # around scheduled departure (same as the takeoff alternate window).
+  # Flagged ones also go in the alert. The takeoff alternate check is
+  # separate and unchanged.
+  departure:
+    enabled: true
+    window_before_departure_minutes: 0
+    window_after_departure_minutes: 60
   # How NOTAMs are pulled from the FAA NMS-API. The FAA allows one pull
   # (one airport) per second on the test environment and one every 3
   # minutes in production. The app picks the right spacing from

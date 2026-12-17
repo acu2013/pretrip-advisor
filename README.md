@@ -281,7 +281,8 @@ Defaults:
 | `airport_closed` | alert | `AD AP CLSD` (GA-only closures ignored) |
 | `airport_hours` | info | operating hours changed, curfew |
 | `tower_atis` | info | tower closed, ATIS out (not lit-obstacle towers) |
-| `navaid_approach` | info | VOR/NDB/TACAN out, FDC "PROCEDURE NA" |
+| `approach_na` | alert, out | FDC/IAP "PROCEDURE NA" for a whole approach (see below) |
+| `navaid_approach` | info | VOR/NDB/TACAN out |
 | `sid_star` | alert | SID/STAR not authorized/unusable, or altitude/speed restrictions changed (MOCA/MEA-only changes ignored) |
 | `gps` | info | GPS/GNSS unreliable or may not be available |
 | `taxiway_apron` | off | taxiway/apron/ramp closures (very common) |
@@ -297,6 +298,35 @@ Defaults:
   app has no chart data. Set it to `out` to treat it like an ILS outage.
 - `out`: the approach is not counted. ILS outages and runway closures are
   always `out`.
+
+**"PROCEDURE NA" NOTAMs** (`approach_na`) are matched to the approach table
+more closely than by runway. In
+`IAP CHICAGO OHARE INTL ... ILS Z RWY 10R (SA CAT I), ORIG-C ... ILS Z RWY 10R
+(SA CAT II AND III), ORIG-C ... PROCEDURE NA.` only the approaches named are
+out: an approach is matched by kind (ILS/LOC, RNAV/GPS, VOR, ...), runway,
+Z/Y letter (if both have one) and variant: SA CAT I, SA CAT II/III, CAT II/III
+or the normal chart. The approach's variant comes from its name, so **name SA
+approaches with "(SA CAT I)" or "(SA CAT II/III)"** in the approach table;
+type CAT II/III counts as CAT II/III. So that NOTAM takes out
+`ILS Z RWY 10R (SA CAT I)` but leaves `ILS Z RWY 10R` (normal CAT I) and
+`ILS Z RWY 10R (CAT II/III)` usable. A plain `ILS RWY 27L ... PROCEDURE NA`
+takes out the normal ILS and makes the CAT II/III one "can't tell, not relied
+on". A qualified NA (circling only, at night, "except for aircraft equipped
+with" equipment not in `notams.equipped`) stays flagged but is a WARN on the
+approach rather than taking it out. A "PROCEDURE NA" that names no approach
+is "can't tell". Chart amendments without NA aren't flagged.
+
+`approach_na` is built in: if your `config.yaml` doesn't list it, it is added
+with these defaults (list it with `severity: "off"` to turn it off).
+
+### Departure airport NOTAMs
+
+The departure airport's NOTAMs go through the same categories, ignore list,
+priority headings, closed-runway hiding and collapsed info list as the
+destination's, for scheduled departure to 60 minutes after
+(`notams.departure` in `config.yaml`). Flagged ones are listed in the leg's
+flags and the alert under "NOTAMs ATL (departure)". This is a list only:
+the takeoff alternate check is unchanged.
 
 **What the page shows.** Under each leg, the NOTAMs listed are only the
 destination NOTAMs that match a category (not set to off) and are in effect
@@ -428,6 +458,21 @@ number, airports, local departure date and times). Test flights are stored in
 and get alerts like real legs, so a flight departing in about an hour is an
 easy way to try the whole thing. Remove them with their **Remove** button.
 
+## TAF coloring
+
+On the page, each TAF group (the initial forecast, FM, BECMG, TEMPO,
+PROB30/40) is on its own line. Groups that overlap the ETA window are
+shaded by what that group alone gives under the 1-2-3 values: green with
+"✓ OK", yellow with "▲ NEAR" (near minimums), red with "✖ ALT" (alternate
+required; thunderstorms in the group count too). TEMPO and PROB groups
+follow the `tempo` / `prob` settings ("near" caps them at NEAR; "ignore"
+still shades them but marks them "not counted"). Groups outside the window
+are grey. Hover over a group for its times and why. The shading is per group
+and by the 1-2-3 values only; the headline badge above is the overall answer
+(Exemption 10332, Canadian rule and METAR included). Colors are in
+`weather.taf_highlight.colors`; `enabled: false` shows the plain TAF. If the
+TAF text can't be lined up with its decoded groups, it is shown plain.
+
 ## Flights beyond the TAF
 
 TAFs only reach about 24 to 30 hours ahead. For a later ETA the page says
@@ -454,3 +499,16 @@ pytest
 ```
 
 Tests use a fake schedule in `tests/fixtures/` and need no network.
+
+### Version
+
+The page footer shows the version, for example `0.11.0+3f2c1ab`: the number
+in the `VERSION` file, then the commit the image was built from (the GitHub
+Actions build passes it as `GIT_SHA`; a run from a git checkout reads it from
+git). If neither is available it shows `dev`. Setting `APP_VERSION` in the
+container replaces the whole string.
+
+To bump it, edit `VERSION` in the change that should get a new number
+(third number for fixes, middle number for new features) and merge to main.
+The commit part changes on every build by itself, so two images with the
+same number can still be told apart.
