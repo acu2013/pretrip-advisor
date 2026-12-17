@@ -321,15 +321,46 @@ DEFAULT_EXCLUDE = {
 }
 
 
+SEVERITIES = ("alert", "info", "off")
+_RANK = {"alert": 0, "info": 1}
+
+
+def categories(cfg):
+    """The NOTAM categories in config.yaml, as dicts with name, severity,
+    approach_effect, patterns and excludes (compiled). A category may be a
+    plain list of patterns (older config.yaml): severity alert, and its
+    excludes come from the top-level `exclude` section or DEFAULT_EXCLUDE."""
+    top = cfg.get("exclude") or DEFAULT_EXCLUDE
+    out = []
+    for name, spec in (cfg.get("categories") or {}).items():
+        if isinstance(spec, dict):
+            pats = spec.get("patterns") or []
+            excl = list(spec.get("exclude") or []) + list(top.get(name) or [])
+            sev = spec.get("severity", "alert")
+            # YAML reads a bare off as false.
+            sev = "off" if sev is False else str(sev).lower()
+            effect = str(spec.get("approach_effect") or "none").lower()
+        else:
+            pats, excl, sev, effect = spec or [], list(top.get(name) or []), "alert", "none"
+        if sev not in SEVERITIES:
+            sev = "alert"
+        if sev == "off":
+            continue
+        out.append({"name": name, "severity": sev, "approach_effect": effect,
+                    "patterns": [re.compile(p) for p in pats],
+                    "excludes": [re.compile(p) for p in excl]})
+    return out
+
+
 def classify(notams, eta, cfg, start=None, end=None):
     """Keep NOTAMs that match a category and are active around ETA (or
-    between start and end when given). Returns dicts: number, text, categories."""
+    between start and end when given). Returns dicts: number, text,
+    categories, severity ("alert" if any matching category is an alert,
+    else "info")."""
     start = start or eta - timedelta(minutes=cfg["window_before_eta_minutes"])
     end = end or eta + timedelta(minutes=cfg["window_after_eta_minutes"])
-    patterns = {name: [re.compile(p) for p in pats]
-                for name, pats in cfg["categories"].items()}
-    excludes = {name: [re.compile(p) for p in pats or []]
-                for name, pats in (cfg.get("exclude") or DEFAULT_EXCLUDE).items()}
+    cats_cfg = categories(cfg)
+    sev = {c["name"]: c["severity"] for c in cats_cfg}
     hits = []
     for n in notams:
         text = n["text"].upper()
@@ -339,8 +370,8 @@ def classify(notams, eta, cfg, start=None, end=None):
             continue
         if n["end"] and n["end"] < start:
             continue
-        cats = [name for name, pats in patterns.items() if any(p.search(text) for p in pats)
-                and not any(x.search(text) for x in excludes.get(name, []))]
+        cats = [c["name"] for c in cats_cfg if any(p.search(text) for p in c["patterns"])
+                and not any(x.search(text) for x in c["excludes"])]
         if "runway_condition" in cats:
             codes = [int(c) for trio in RWYCC_RE.findall(text) for c in trio]
             if codes and min(codes) > cfg["rwycc_flag_at_or_below"]:
@@ -348,7 +379,9 @@ def classify(notams, eta, cfg, start=None, end=None):
             elif not codes and "DRY" in text:
                 cats.remove("runway_condition")
         if cats:
-            hits.append({"number": n["number"], "text": n["text"], "categories": cats})
+            hits.append({"number": n["number"], "text": n["text"], "categories": cats,
+                         "severity": min((sev[c] for c in cats), key=_RANK.get)})
+    hits.sort(key=lambda h: _RANK[h["severity"]])
     return hits
 
 
@@ -383,9 +416,12 @@ def main(argv):
             continue
         now = datetime.now(timezone.utc)
         hits = classify(ns, None, ncfg, start=now, end=now + timedelta(hours=24))
-        print(f"{icao}: {len(hits)} would be flagged in the next 24 h")
+        alerts = sum(h["severity"] == "alert" for h in hits)
+        print(f"{icao}: {len(hits)} would be shown in the next 24 h ({alerts} alert, "
+              f"{len(hits) - alerts} info)")
         for h in hits:
-            print(f"  [{', '.join(h['categories'])}] {h['number']} {_one_line(h['text'])}")
+            print(f"  {h['severity'].upper():5} [{', '.join(h['categories'])}] {h['number']} "
+                  f"{_one_line(h['text'])}")
     return 0
 
 

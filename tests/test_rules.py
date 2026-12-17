@@ -112,3 +112,10 @@ def test_notams_not_checked_blocks_exemption_by_default():
     rep = {"weather": weather.evaluate_taf(taf(4, 1200), ETA, cfg), "metar": None}
     rules.apply(rep, LEG, cfg, APPS, None, NCFG)
     assert rep["weather"]["status"] == weather.EXEMPT
+
+
+def test_approach_lights_out_warns_but_exemption_still_applies():
+    w = run(taf(4, 1200), raw_notams=[notam("RWY 04R ALSF2 U/S")])
+    assert w["status"] == weather.EXEMPT
+    warns = [t for res, t in w["exemption_tests"]["CAT I"] if res == "WARN"]
+    assert warns and "may raise minimums" in warns[0] and "ALSF2" in warns[0]

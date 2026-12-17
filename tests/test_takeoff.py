@@ -86,3 +86,9 @@ def test_metar_counts_when_departure_close():
     metar = {"rawOb": "METAR KATL 0800Z 1/4SM FG VV001", "visib": "1/4", "clouds": [], "vertVis": 100}
     assert run(taf("6+", 3000), metar=metar, now=DEP - timedelta(hours=1))["status"] == takeoff.REQUIRED
     assert run(taf("6+", 3000), metar=metar)["status"] == takeoff.NOT_REQUIRED
+
+
+def test_rvr_out_noted_on_best_approach():
+    r = run(taf("6+", 3000), raw=[notam("RWY 08L RVRT U/S")])
+    assert r["status"] == takeoff.NOT_REQUIRED
+    assert any("may raise minimums" in n and "RVRT" in n for n in r["notes"])
