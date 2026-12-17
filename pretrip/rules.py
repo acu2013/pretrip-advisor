@@ -7,7 +7,8 @@
    apply.
 
 All numbers come from config.yaml (weather.thunderstorms,
-weather.exemption_10332 and approaches).
+weather.exemption_10332); approaches come from
+pretrip.approaches (the page's table merged with config.yaml).
 """
 from datetime import timedelta
 
@@ -115,7 +116,7 @@ def check_exemption(kind, rep, leg, cfg, approaches, raw_notams, ncfg):
                 and ((a.get("rvr_ft") is not None and a["rvr_ft"] <= ecfg["max_rvr_ft"])
                      or (a.get("vis_sm") is not None and a["vis_sm"] <= ecfg["max_vis_sm"]))]
     if not approaches.get(leg.dest):
-        return False, tests + [("FAIL", f"No approach data for {leg.dest} in config.yaml (approaches)")]
+        return False, tests + [("FAIL", f"No approach data for {leg.dest} in the approach table")]
     if not apps:
         need = (f"{want} with DA {ecfg['max_da_ft']} ft and RVR {ecfg['max_rvr_ft']} "
                 f"(or {ecfg['max_vis_sm']:g} SM) or lower") if kind == "cat1" else want

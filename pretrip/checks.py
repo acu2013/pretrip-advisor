@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import airports, atc, notams, rules, takeoff, weather
+from . import airports, approaches, atc, notams, rules, takeoff, weather
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def check_leg(leg, cfg):
         rep["errors"].append(f"ATC status unavailable: {e}")
 
     try:
-        rules.apply(rep, leg, cfg["weather"], cfg.get("approaches") or {}, raw_notams, cfg["notams"])
+        rules.apply(rep, leg, cfg["weather"], approaches.table(cfg.get("approaches")), raw_notams, cfg["notams"])
     except Exception as e:
         log.warning("ops rules failed for %s: %s", leg.dest, e)
         rep["errors"].append(f"Ops-spec rules (thunderstorms / Exemption 10332) failed: {e}")
@@ -91,7 +91,7 @@ def check_takeoff(leg, cfg):
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", icao, e)
             note = f"NOTAMs unavailable for {leg.origin}: {e}"
-    out = takeoff.check(leg, taf, metar, cfg.get("approaches") or {}, raw, cfg)
+    out = takeoff.check(leg, taf, metar, approaches.table(cfg.get("approaches")), raw, cfg)
     if raw is not None:
         tcfg = cfg["takeoff_alternate"]
         out["notams_all"] = notams.active(

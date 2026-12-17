@@ -77,3 +77,32 @@ def test_all_notams_listed(client, monkeypatch):
     assert "All 2 DEN NOTAMs in effect around ETA (3 on file" in page
     assert "12/002 TWY B CLSD" in page and "12/003" not in page
     assert "All 2 ATL NOTAMs in effect around departure" in page
+
+
+def test_approach_table_on_page(client, monkeypatch):
+    from pretrip import approaches, rules
+    form = {"airport": "DEN", "name": "ILS RWY 16R", "runway": "16R", "type": "CAT I",
+            "da_ft": "200", "rvr_ft": "1800"}
+    assert client.post("/approaches", data=form).status_code == 302
+    page = client.get("/").get_data(as_text=True)
+    assert "Approaches and minimums (1)" in page and "ILS RWY 16R" in page
+
+    # A rejected form comes back with the error and the values filled in.
+    r = client.post("/approaches", data=dict(form, name="ILS RWY 34L", rvr_ft="abc"))
+    page = client.get(r.headers["Location"]).get_data(as_text=True)
+    assert "RVR must be a whole number" in page and 'value="ILS RWY 34L"' in page
+
+    # Edit, then the rules see the new value.
+    page = client.get("/?edit_approach=0").get_data(as_text=True)
+    assert "Edit approach" in page
+    client.post("/approaches", data=dict(form, da_ft="250", edit_id="0",
+                                         edit_key=approaches.key("DEN", "ILS RWY 16R")))
+    seen = {}
+    monkeypatch.setattr(rules, "apply", lambda rep, leg, w, apps, raw, n: seen.update(apps=apps))
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    client.get("/?all=1")
+    assert seen["apps"]["DEN"][0]["da_ft"] == 250
+
+    client.post("/approaches/0/delete", data={"key": approaches.key("DEN", "ILS RWY 16R")})
+    assert approaches.entries() == []

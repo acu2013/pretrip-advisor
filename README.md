@@ -53,7 +53,8 @@ Everything on the server lives under `/mnt/user/appdata/pretrip-advisor/`:
 ```
 /mnt/user/appdata/pretrip-advisor/
   config.yaml    your settings
-  data/          created automatically (alert history, test flights)
+  data/          created automatically (alert history, test flights,
+                 approach table). Keep it: it holds your approach minimums.
 ```
 
 Secrets (feed URL, ntfy topic, FAA keys) go in the Unraid container form as
@@ -358,10 +359,27 @@ On top of the 1-2-3 check (all values in `config.yaml` under `weather`):
 
 ### Approach data
 
-The exemption needs to know each destination's CAT I and CAT II/III
-approaches. **You fill these in** under `approaches:` in `config.yaml`, for
-the airports you fly (layout example in the file). Airports not listed are
-treated as having no approach data and the exemption is not applied there.
+The exemption, the takeoff alternate check and the Canadian rule need each
+airport's approaches. **You fill these in on the page**: open **Approaches and
+minimums**, then add, edit or delete approaches (airport, name, runway, CAT I /
+CAT II/III / Other, DA, RVR or visibility, and FAF / MDA in feet MSL for the
+Canadian rule). CAT I needs a DA and an RVR or visibility; the page refuses
+anything else and unknown airports. Airports not listed are treated as having
+no approach data: no exemption there, and default takeoff minimums.
+
+The table is saved in `data/approaches.json` (written to a temp file and then
+renamed, so a crash never leaves it half-written). It lives in the data
+folder, so it survives image updates, **as long as the data folder is
+mapped** (`/data` on Unraid, `./data` in docker-compose). Back that folder up
+along with `config.yaml`.
+
+`approaches:` in `config.yaml` still works. On first start everything there
+is copied into the page's table, and any approach you add there later is
+copied in on the next check. After that the page wins: if the page and
+`config.yaml` list the same airport and approach name, the page's numbers are
+used, and an approach deleted on the page stays deleted. The app never
+writes `config.yaml`. If `data/approaches.json` gets damaged, the app logs a
+warning and uses `config.yaml`'s approaches until it is fixed.
 
 Why not automatic: the FAA's free coded procedure data (CIFP) describes the
 approach paths but not landing minimums, and the d-TPP download is the chart

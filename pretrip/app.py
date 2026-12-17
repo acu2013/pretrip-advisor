@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
 
-from . import alerts, checks, config, http, notams, prefetch, schedule, testflights
+from . import alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
 from . import notam_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -102,6 +102,7 @@ body{font-family:system-ui,sans-serif;margin:1rem;max-width:960px;color:#222}
 .OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}.EXM{background:#cfe3fa}.PASS{color:#1a6b1a}.FAIL{color:#a40000}.WARN{color:#8a6d00}pre.info{color:#555}
 pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
+table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th{border-bottom:1px solid #ddd;padding:.2rem .4rem;text-align:left}
 </style></head><body>
 <h1>Pre-trip advisor</h1>
 <p class="note"><b>Planning aid only.</b> Not a substitute for your dispatch release,
@@ -122,6 +123,34 @@ Arr <input name="arr" size="5" placeholder="15:29" required>
 <button>Add</button><br>Times are local at each airport, like the schedule.
 Test flights are kept apart from your feed and get alerts like real legs.</form>
 {% if form_error %}<div class="warn">{{ form_error }}</div>{% endif %}</details>
+<details id="approaches"{% if app_open %} open{% endif %}><summary>Approaches and minimums ({{ apps|length }})</summary>
+<p class="note">Used for Exemption 10332, the takeoff alternate and the Canadian rule. An airport with
+no approaches here gets no exemption and default takeoff minimums. Check every number against your charts.
+Saved in data/approaches.json. Approaches in config.yaml are copied in once; after that this table wins.</p>
+{% if app_error %}<div class="warn">{{ app_error }}</div>{% endif %}
+{% if apps %}<table class="apps"><tr><th>Apt</th><th>Approach</th><th>Rwy</th><th>Type</th><th>DA</th><th>RVR</th><th>Vis</th><th>FAF</th><th>MDA</th><th></th></tr>
+{% for a in apps %}<tr><td>{{ a.airport }}</td><td>{{ a.name }}</td><td>{{ a.runway or '' }}</td><td>{{ a.type }}</td>
+<td>{{ a.da_ft if a.da_ft is not none else '' }}</td><td>{{ a.rvr_ft if a.rvr_ft is not none else '' }}</td>
+<td>{{ '%g'|format(a.vis_sm) if a.vis_sm is not none else '' }}</td><td>{{ a.faf_ft if a.faf_ft is not none else '' }}</td>
+<td>{{ a.mda_ft if a.mda_ft is not none else '' }}</td>
+<td><a href="/?edit_approach={{ a.id }}#approaches">Edit</a>
+<form method="post" action="/approaches/{{ a.id }}/delete" style="display:inline" data-msg="Delete {{ a.airport }} {{ a.name }}?" onsubmit="return confirm(this.dataset.msg)">
+<input type="hidden" name="key" value="{{ a.key }}"><button>Delete</button></form></td></tr>{% endfor %}</table>{% endif %}
+{% set e = app_form %}
+<form method="post" action="/approaches" class="note" style="margin-top:.5rem"><b>{{ 'Edit approach' if app_edit is not none else 'Add an approach' }}</b><br>
+{% if app_edit is not none %}<input type="hidden" name="edit_id" value="{{ app_edit }}"><input type="hidden" name="edit_key" value="{{ app_edit_key }}">{% endif %}
+Airport <input name="airport" size="4" placeholder="BOS" value="{{ e.airport or '' }}" required>
+Name <input name="name" size="18" placeholder="ILS RWY 4R" value="{{ e.name or '' }}" required>
+Runway <input name="runway" size="3" placeholder="4R" value="{{ e.runway or '' }}">
+Type <select name="type">{% for t in app_types %}<option{% if (e.type or 'CAT I') == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select><br>
+DA (ft above TDZ) <input name="da_ft" size="5" placeholder="200" value="{{ e.da_ft if e.da_ft is not none else '' }}">
+RVR (ft) <input name="rvr_ft" size="5" placeholder="1800" value="{{ e.rvr_ft if e.rvr_ft is not none else '' }}">
+or vis (SM) <input name="vis_sm" size="4" placeholder="0.5" value="{{ e.vis_sm if e.vis_sm is not none else '' }}"><br>
+Canada only: FAF (ft MSL) <input name="faf_ft" size="5" value="{{ e.faf_ft if e.faf_ft is not none else '' }}">
+MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not none else '' }}">
+<button>{{ 'Save' if app_edit is not none else 'Add' }}</button>
+{% if app_edit is not none %}<a href="/#approaches">Cancel</a>{% endif %}
+<br>CAT I needs a DA and an RVR or visibility. CAT II/III needs no minimums. Runway lets ILS outage and runway closure NOTAMs knock the approach out.</form></details>
 {% if not items %}<p>No legs in the next {{ days }} days.</p>{% endif %}
 {% for it in items %}{% set l = it.leg %}{% set r = it.rep %}
 <div class="leg {{ 'dh' if l.deadhead }}">
@@ -193,10 +222,35 @@ def index():
                        "atc": {}, "errors": [f"Check failed: {type(e).__name__}: {e}"]}
         items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
-    return render_template_string(PAGE, items=items, refreshed=refreshed, error=state["error"],
+    return render_template_string(PAGE, items=items, **approach_context(c), refreshed=refreshed, error=state["error"],
                                   notam_info=notam_info(),
                                   days=c["schedule"]["days_ahead"], hours=CHECK_HOURS,
                                   form_error=request.args.get("form_error"))
+
+
+def approach_context(c):
+    """Template values for the approaches section."""
+    ctx = {"apps": [], "app_error": request.args.get("app_error"), "app_types": approaches.TYPES,
+           "app_edit": None, "app_edit_key": None,
+           "app_form": dict.fromkeys(["airport", "name", "runway", "type", *approaches.NUMBERS])}
+    try:
+        blank = dict.fromkeys(["runway", *approaches.NUMBERS])
+        ctx["apps"] = [dict(blank, **a, key=approaches.key(a["airport"], a["name"]))
+                       for a in approaches.entries(c.get("approaches"))]
+    except Exception as e:
+        ctx["app_error"] = f"Approach table unreadable: {e}"
+    edit = request.args.get("edit_approach", "")
+    for a in ctx["apps"]:
+        if edit.isdigit() and a["id"] == int(edit):
+            ctx.update(app_edit=a["id"], app_edit_key=a["key"], app_form=a)
+    if request.args.get("app_form"):  # refill the form after a rejected submit
+        ctx["app_form"] = {k: request.args.get("f_" + k) for k in
+                           ["airport", "name", "runway", "type", *approaches.NUMBERS]}
+        ctx["app_form"] = {k: (v if v else None) for k, v in ctx["app_form"].items()}
+        if request.args.get("edit_id", "").isdigit():
+            ctx.update(app_edit=int(request.args["edit_id"]), app_edit_key=request.args.get("edit_key"))
+    ctx["app_open"] = bool(ctx["app_error"] or ctx["app_edit"] is not None or request.args.get("app_form"))
+    return ctx
 
 
 def notam_info():
@@ -242,6 +296,31 @@ def add_test_flight():
 def remove_test_flight(index):
     testflights.remove(index)
     return redirect("/")
+
+
+@app.post("/approaches")
+def save_approach():
+    f = request.form
+    edit_id = f.get("edit_id", "")
+    edit_id = int(edit_id) if edit_id.isdigit() else None
+    try:
+        approaches.save(f, cfg().get("approaches"), edit_id, f.get("edit_key"))
+    except ValueError as e:
+        q = {"app_error": str(e), "app_form": "1"}
+        q.update({"f_" + k: f.get(k, "") for k in ["airport", "name", "runway", "type", *approaches.NUMBERS]})
+        if edit_id is not None:
+            q.update(edit_id=edit_id, edit_key=f.get("edit_key", ""))
+        return redirect("/?" + urlencode(q) + "#approaches")
+    return redirect("/#approaches")
+
+
+@app.post("/approaches/<int:index>/delete")
+def delete_approach(index):
+    try:
+        approaches.delete(index, request.form.get("key", ""), cfg().get("approaches"))
+    except ValueError as e:
+        return redirect("/?" + urlencode({"app_error": str(e)}) + "#approaches")
+    return redirect("/#approaches")
 
 
 @app.post("/test-alert")

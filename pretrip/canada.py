@@ -114,7 +114,7 @@ def check(rep, leg, taf, approaches, raw_notams, cfg, ncfg):
                 continue
         usable.append(a)
     if not apps:
-        ok &= test(False, f"No FAF altitude or MDA for {leg.dest} in config.yaml (approaches)")
+        ok &= test(False, f"No FAF altitude or MDA for {leg.dest} in the approach table")
     else:
         best = None
         for a in usable:

@@ -40,7 +40,7 @@ def minimums(leg, approaches, raw_notams, tcfg, wcfg, ncfg):
             and a.get("da_ft") is not None and (a.get("rvr_ft") or a.get("vis_sm"))]
     if not apps:
         d = tcfg["default_minimums"]
-        notes.append(f"No CAT I approach data for {leg.origin} in config.yaml, "
+        notes.append(f"No CAT I approach data for {leg.origin} in the approach table, "
                      f"using default {d['ceiling_ft']} ft / {d['visibility_sm']:g} SM")
         return d["ceiling_ft"], d["visibility_sm"], "default minimums", notes
     start = leg.dep - timedelta(minutes=tcfg["window_before_departure_minutes"])
