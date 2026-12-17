@@ -310,6 +310,17 @@ def normalize(raw):
     }
 
 
+# Used when config.yaml has no notams.exclude section (an older copy), so
+# chart amendments and DME / marker outages still aren't flagged.
+_NOT_OUTAGES = [r"^\W*IAP\b", r"\bAMDT\s*\d"]
+DEFAULT_EXCLUDE = {
+    "ils_out": _NOT_OUTAGES + [
+        r"\bILS\s+RWY\s+\S+\s+(DME|IM|MM|OM|LOM)\s+"
+        r"(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b"],
+    "runway_closure": _NOT_OUTAGES,
+}
+
+
 def classify(notams, eta, cfg, start=None, end=None):
     """Keep NOTAMs that match a category and are active around ETA (or
     between start and end when given). Returns dicts: number, text, categories."""
@@ -317,6 +328,8 @@ def classify(notams, eta, cfg, start=None, end=None):
     end = end or eta + timedelta(minutes=cfg["window_after_eta_minutes"])
     patterns = {name: [re.compile(p) for p in pats]
                 for name, pats in cfg["categories"].items()}
+    excludes = {name: [re.compile(p) for p in pats or []]
+                for name, pats in (cfg.get("exclude") or DEFAULT_EXCLUDE).items()}
     hits = []
     for n in notams:
         text = n["text"].upper()
@@ -326,7 +339,8 @@ def classify(notams, eta, cfg, start=None, end=None):
             continue
         if n["end"] and n["end"] < start:
             continue
-        cats = [name for name, pats in patterns.items() if any(p.search(text) for p in pats)]
+        cats = [name for name, pats in patterns.items() if any(p.search(text) for p in pats)
+                and not any(x.search(text) for x in excludes.get(name, []))]
         if "runway_condition" in cats:
             codes = [int(c) for trio in RWYCC_RE.findall(text) for c in trio]
             if codes and min(codes) > cfg["rwycc_flag_at_or_below"]:
@@ -336,6 +350,12 @@ def classify(notams, eta, cfg, start=None, end=None):
         if cats:
             hits.append({"number": n["number"], "text": n["text"], "categories": cats})
     return hits
+
+
+def _one_line(text, limit=160):
+    """Console display only: the checks always use the full text."""
+    t = " ".join(text.split())
+    return t if len(t) <= limit else t[:limit - 3] + "..."
 
 
 def main(argv):
@@ -354,7 +374,18 @@ def main(argv):
             return 1
         print(f"{icao}: {len(ns)} NOTAMs")
         for n in ns[:5]:
-            print(f"  {n['number']} {n['text'][:100]}")
+            print(f"  {n['number']} {_one_line(n['text'])}")
+        try:
+            from .config import load
+            ncfg = load()["notams"]
+        except Exception as e:  # config missing: skip the flag preview
+            print(f"  (config.yaml not loaded, no flag preview: {e})")
+            continue
+        now = datetime.now(timezone.utc)
+        hits = classify(ns, None, ncfg, start=now, end=now + timedelta(hours=24))
+        print(f"{icao}: {len(hits)} would be flagged in the next 24 h")
+        for h in hits:
+            print(f"  [{', '.join(h['categories'])}] {h['number']} {_one_line(h['text'])}")
     return 0
 
 

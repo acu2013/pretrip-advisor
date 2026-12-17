@@ -62,3 +62,34 @@ def test_ga_only_closure_ignored():
     ignore = yaml.safe_load(open("config.yaml"))["atc"]["ignore_patterns"]
     assert atc.for_airport(evs, "BOS", ignore) == []
     assert atc.for_airport(evs, "DEN", ignore)  # real GDP still shown
+
+
+def test_dme_and_marker_outages_are_not_ils_out():
+    assert run(feature("NAV ILS RWY 09L DME U/S")) == []
+    assert run(feature("NAV ILS RWY 28 IM U/S")) == []
+    assert run(feature("NAV ILS RWY 9L U/S"))[0]["categories"] == ["ils_out"]
+    assert run(feature("NAV ILS RWY 9L LOC/GP/DME OTS"))[0]["categories"] == ["ils_out"]
+    assert run(feature("NAV ILS RWY 27L GLIDESLOPE UNUSABLE"))[0]["categories"] == ["ils_out"]
+
+
+def test_chart_amendments_not_flagged():
+    iap = ("IAP HARTSFIELD/JACKSON ATLANTA INTL, ATLANTA, GA.\n"
+           "ILS PRM RWY 10 (CAT II-III), AMDT 5 ...\n"
+           "ILS RWY 10 (SA CAT I) ... GLIDESLOPE UNUSABLE BLW 1200")
+    assert run(feature(iap)) == []
+    assert run(feature("IAP ATLANTA INTL\nILS OR LOC RWY 10, AMDT 5C ...\nRWY 10 CLSD TO LDG")) == []
+
+
+def test_full_multiline_text_kept():
+    text = "IAP ATLANTA INTL\nRNAV (GPS) Y RWY 08L, AMDT 4A...\nLNAV/VNAV DA 1516\n" + "X" * 400
+    assert notams.normalize(feature(text))["text"] == text
+
+
+def test_old_config_without_exclude_uses_defaults():
+    old = {k: v for k, v in CFG.items() if k != "exclude"}
+    old["categories"] = dict(CFG["categories"], ils_out=[
+        r'\b(ILS|LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b[^.]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'])
+    n = [notams.normalize(feature("NAV ILS RWY 09L DME U/S")),
+         notams.normalize(feature("IAP ATLANTA INTL\nILS OR LOC RWY 10, AMDT 5C ... GS UNUSABLE"))]
+    assert notams.classify(n, ETA, old) == []
+    assert notams.classify([notams.normalize(feature("NAV ILS RWY 9L GP U/S"))], ETA, old)

@@ -129,10 +129,25 @@ notams:
       - '\bRWY\b[^.]*\bCLSD\b'
       - '\bRWY\b[^.]*\bCLOSED\b'
     ils_out:
-      - '\b(ILS|LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b[^.]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+      # The whole ILS or localizer out: "NAV ILS RWY 09L U/S"
+      - '\b(ILS|LOC|LOCALIZER)(\s+RWY\s+\S+)?\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+      # The localizer or glideslope itself out: "ILS RWY 27L GP U/S",
+      # "LOC/GP/DME OTS". DME, markers (IM/MM/OM) alone don't count.
+      - '\b(LOC|LOCALIZER|GS|GP|GLIDESLOPE|GLIDE PATH)\b(\s*/\s*[A-Z]+)*\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
     runway_condition:
       - '\bFICON\b'
       - '\bRWYCC\b'
+  # A NOTAM matching one of these is not counted for that category.
+  # Approach chart amendments (FDC "IAP ... AMDT ...") mention ILS and
+  # runways but are not outages or closures.
+  exclude:
+    ils_out:
+      - '^\W*IAP\b'
+      - '\bAMDT\s*\d'
+      - '\bILS\s+RWY\s+\S+\s+(DME|IM|MM|OM|LOM)\s+(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE)\b'
+    runway_closure:
+      - '^\W*IAP\b'
+      - '\bAMDT\s*\d'
   # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
   # at or below this value. 6 = dry; 5 = wet/good.
   rwycc_flag_at_or_below: 4
