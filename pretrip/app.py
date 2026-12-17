@@ -1,6 +1,7 @@
 """Web status page plus a background loop that refreshes the schedule and
 sends alerts. Run with: python -m pretrip.app"""
 import logging
+import math
 import traceback
 from urllib.parse import urlencode
 import os
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
 
-from . import alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
+from . import airports, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
 from . import notam_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -112,6 +113,23 @@ official weather, NOTAMs or ATC information.</p>
 <form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
 <form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
 {% if notam_info %}<p class="note">{{ notam_info }}</p>{% endif %}
+{% if pending %}<p class="WARN" id="notam-pending">NOTAMs not pulled yet for {{ pending|join(', ') }}
+(the FAA allows one pull at a time). Next pull in <b id="notam-cd">{{ pending_wait }}</b>;
+this page reloads itself then. <a href="{{ request.full_path }}">Retry now</a></p>
+<script>
+(function () {
+  var left = {{ pending_seconds }}, el = document.getElementById("notam-cd");
+  var end = Date.now() + left * 1000;
+  function fmt(s) { return s >= 60 ? Math.floor(s / 60) + "m " + ("0" + s % 60).slice(-2) + "s" : s + "s"; }
+  function tick() {
+    var s = Math.ceil((end - Date.now()) / 1000);
+    if (s <= 0) { el.textContent = "now, reloading"; location.reload(); return; }
+    el.textContent = fmt(s);
+    setTimeout(tick, 1000);
+  }
+  tick();
+})();
+</script>{% endif %}
 <details{% if form_error %} open{% endif %}><summary>Add a test flight</summary>
 <form method="post" action="/test-flights" class="note">
 Flight <input name="flight" size="7" placeholder="DL530" required>
@@ -189,7 +207,7 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   <pre>{{ r.taf_raw }}</pre>{% endif %}
   {% set flagged = (r.notams or [])|selectattr('severity', 'equalto', 'alert')|list %}
   {% set info = (r.notams or [])|selectattr('severity', 'equalto', 'info')|list %}
-  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}</div>
+  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notam_status == 'pending' %}<span class="WARN">not pulled yet, waiting for the rate limit (see top of page)</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}{% if r.notams_pulled %} <span class="note">(pulled {{ ago(r.notams_pulled) }} ago)</span>{% endif %}</div>
   {% for n in flagged %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
   {% if info %}<details><summary class="note">{{ info|length }} info NOTAM{{ 's' if info|length != 1 }} for {{ l.dest }} (not flagged)</summary>
   {% for n in info %}<pre class="info">[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}</details>{% endif %}
@@ -213,13 +231,28 @@ def index():
     c = cfg()
     now = datetime.now(timezone.utc)
     check_all = request.args.get("all") == "1"
+    legs = [(leg, check_all or leg.dep - now < timedelta(hours=CHECK_HOURS)) for leg in upcoming(c, now)]
+    # Pull NOTAMs first, in leg order (each leg's destination, then its
+    # origin for the takeoff alternate), then check every leg from the cache.
+    takeoff_on = (c.get("takeoff_alternate") or {}).get("enabled", False)
+    wanted = []
+    for leg, due in legs:
+        if due:
+            wanted.append(airports.icao(leg.dest))
+            if takeoff_on:
+                wanted.append(airports.icao(leg.origin))
+    try:
+        pending = notams.page_pull(wanted)
+    except Exception as e:
+        log.error("NOTAM page pull failed: %s", e)
+        pending = {}
     items = []
-    for leg in upcoming(c, now):
-        due = check_all or leg.dep - now < timedelta(hours=CHECK_HOURS)
+    for leg, due in legs:
         rep = None
         if due:
             try:
-                rep = checks.check_leg(leg, c)
+                with notams.cached_only():
+                    rep = checks.check_leg(leg, c)
             except Exception as e:
                 log.error("check failed for %s:\n%s", leg.key, traceback.format_exc())
                 rep = {"weather": None, "wx": None, "wx_note": None, "metar_check": None, "metar": None, "takeoff": None, "taf_raw": None, "notams": None,
@@ -227,9 +260,24 @@ def index():
         items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
     return render_template_string(PAGE, items=items, **approach_context(c), refreshed=refreshed, error=state["error"],
-                                  notam_info=notam_info(),
+                                  notam_info=notam_info(), ago=_ago,
+                                  pending=[p[1:] if len(p) == 4 and p[0] in "KP" else p for p in pending],
+                                  pending_seconds=pending_seconds(pending),
+                                  pending_wait=notam_store.fmt_wait(pending_seconds(pending)),
                                   days=c["schedule"]["days_ahead"], hours=CHECK_HOURS,
                                   form_error=request.args.get("form_error"))
+
+
+def pending_seconds(pending):
+    """Seconds until the page should reload to pull the next airport
+    (at least 1, plus a second so the slot is surely free)."""
+    if not pending:
+        return 0
+    return max(1, math.ceil(min(pending.values()) - time.time()) + 1)
+
+
+def _ago(epoch):
+    return notam_store.fmt_wait(time.time() - epoch)
 
 
 def approach_context(c):

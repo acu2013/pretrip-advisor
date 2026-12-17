@@ -60,6 +60,19 @@ def scheduled():
         _ctx.scheduled = prev
 
 
+@contextlib.contextmanager
+def cached_only():
+    """Inside this block NOTAMs come from the cache only (stale is fine).
+    An airport with nothing cached raises RateLimited, with the time the
+    next pull is allowed. The page uses this after page_pull()."""
+    prev = getattr(_ctx, "cached_only", False)
+    _ctx.cached_only = True
+    try:
+        yield
+    finally:
+        _ctx.cached_only = prev
+
+
 def configure(ncfg):
     """Apply config.yaml's `notams` section (its `fetch` part) to the limiter."""
     return store.configure((ncfg or {}).get("fetch"), nms_base_url())
@@ -237,6 +250,13 @@ def _nms_fetch(icao, sched=False, force=False, serves_until=0):
     entry = store.cache.get(icao)
     if not force and fresh(entry, s["cache_minutes"] * 60, now):
         return entry["items"]
+    if getattr(_ctx, "cached_only", False) and not force:
+        if entry and entry.get("items") is not None:
+            return entry["items"]
+        if entry and entry.get("error") and now - entry.get("error_at", 0) < s["retry_after_failure_seconds"]:
+            wait = entry["error_at"] + s["retry_after_failure_seconds"] - now
+            raise NotamError(f"{entry['error']}; retry in {store.fmt_wait(wait)}")
+        raise RateLimited(max(store.limiter.wait_time(), 1.0), "waiting for the next pull")
     if entry and entry.get("error") and now - entry.get("error_at", 0) < s["retry_after_failure_seconds"]:
         wait = entry["error_at"] + s["retry_after_failure_seconds"] - now
         raise NotamError(f"{entry['error']}; retry in {store.fmt_wait(wait)}")
@@ -256,6 +276,53 @@ def _nms_fetch(icao, sched=False, force=False, serves_until=0):
             return items
         store.cache.update(icao, probe="icao_empty")  # FAA identifier next
     return []
+
+
+# A page view waits this long for a pull slot instead of giving up (covers
+# staging's ~1 s spacing; production's 3 minutes is far longer).
+SHORT_WAIT_SECONDS = 5
+_sleep = time.sleep  # tests replace this
+
+
+def page_pull(icaos):
+    """Pull what a page view needs, as far as the rate limit allows:
+    airports with no NOTAMs yet first, in the order given (so the first
+    leg's destination comes first), then out-of-date ones, oldest first.
+    The others keep their old copy until a later view. Returns
+    {icao: epoch seconds when the next pull is allowed} for airports that
+    still have no NOTAMs, in order. Only for the NMS provider."""
+    if provider() != "nms":
+        return {}
+    s = store.settings()
+    order = list(dict.fromkeys(i.upper() for i in icaos if i))
+    has = {i: (store.cache.get(i) or {}).get("items") is not None for i in order}
+    missing = [i for i in order if not has[i]]
+    stale = sorted((i for i in order if has[i] and
+                    not fresh(store.cache.get(i), s["cache_minutes"] * 60)),
+                   key=lambda i: store.cache.get(i)["fetched"])
+    pending, blocked_until = {}, None
+    for icao in missing + stale:
+        if blocked_until is None:
+            for _ in range(3):
+                try:
+                    _nms_fetch(icao)
+                    break
+                except RateLimited as e:
+                    if e.retry_in <= SHORT_WAIT_SECONDS:
+                        _sleep(e.retry_in + 0.05)
+                        continue
+                    blocked_until = e.retry_at
+                    break
+                except Exception as e:  # recorded in the cache, shown on the leg
+                    log.warning("NOTAM pull failed for %s: %s", icao, e)
+                    break
+            else:
+                blocked_until = time.time() + store.limiter.wait_time()
+        e = store.cache.get(icao) or {}
+        failed = e.get("error") and time.time() - e.get("error_at", 0) < s["retry_after_failure_seconds"]
+        if e.get("items") is None and not failed:
+            pending[icao] = blocked_until or time.time() + store.limiter.wait_time()
+    return pending
 
 
 def fetched_at(icao):
@@ -412,10 +479,17 @@ def categories(cfg):
 
 
 # "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER": the part
-# after WITH is checked against notams.equipped in config.yaml.
+# after WITH, up to the next comma, period or line end, is checked against
+# notams.equipped in config.yaml. Stopping at a comma keeps a second item
+# ("..., ALS VORTAC OUT OF SERVICE") in the text.
 EXCEPT_EQUIPPED_RE = re.compile(
     r"\b(?:PROCEDURE|PROC|APCH|APPROACH)?\s*(?:NA|N/A|NOT AUTHORIZED)\s+EXCEPT\s+(?:FOR\s+)?"
-    r"(?:ACFT|AIRCRAFT)\s+(?:EQUIPPED|EQPD|EQUIPED)\s+WITH\s+([^.\n]*)")
+    r"(?:ACFT|AIRCRAFT)\s+(?:EQUIPPED|EQPD|EQUIPED)\s+WITH\s+([^.,\n]*)")
+
+# Used when config.yaml has no notams.equipped (an older copy). The
+# aircraft always have a radio altimeter and GPS/RNAV.
+DEFAULT_EQUIPPED = [r"RADIO\s+AL\w*METER", r"RADAR\s+AL\w*METER", r"\bGPS\b",
+                    r"\bGNSS\b", r"\bRNAV\b"]
 
 
 def strip_equipped(text, equipped):
@@ -445,7 +519,8 @@ def classify(notams, eta, cfg, start=None, end=None):
     end = end or eta + timedelta(minutes=cfg["window_after_eta_minutes"])
     cats_cfg = categories(cfg)
     sev = {c["name"]: c["severity"] for c in cats_cfg}
-    equipped = [re.compile(p) for p in cfg.get("equipped") or []]
+    eq = cfg.get("equipped", DEFAULT_EQUIPPED)
+    equipped = [re.compile(p) for p in (DEFAULT_EQUIPPED if eq is None else eq)]
     hits = []
     for n in notams:
         text = strip_equipped(n["text"].upper(), equipped)

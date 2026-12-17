@@ -28,6 +28,7 @@ import contextlib
 import fcntl
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -102,7 +103,9 @@ def settings():
 
 
 def fmt_wait(seconds):
-    seconds = max(0, int(round(seconds)))
+    """'45s' or '2m 05s'. Rounds up, so a wait that hasn't quite ended is
+    never shown as 0s."""
+    seconds = max(0, math.ceil(seconds - 1e-9))
     if seconds < 60:
         return f"{seconds}s"
     return f"{seconds // 60}m {seconds % 60:02d}s"
@@ -117,6 +120,7 @@ class RateLimited(NotamError):
 
     def __init__(self, retry_in, why="rate limited"):
         self.retry_in = max(0.0, retry_in)
+        self.retry_at = time.time() + self.retry_in
         iv = settings()["interval"]
         limit = (f"FAA allows one NOTAM pull every {fmt_wait(iv)}" if iv >= 60
                  else "NOTAM pull spacing")

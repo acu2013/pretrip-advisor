@@ -208,11 +208,14 @@ notams:
       severity: alert
       approach_effect: warn
       patterns:
-        - '\b(ALS|ALSF-?[12]|MALS[RF]?|SSAL[RFS]?|ODALS|APCH\s+LGTS?|APPROACH\s+LIGHTS?|APPROACH\s+LIGHTING(\s+SYSTEM)?)\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+        - '\b(ALS(?!\s+(VOR|VORTAC|VOR/DME|NDB|TACAN|DME)\b)|ALSF-?[12]|MALS[RF]?|SSAL[RFS]?|ODALS|APCH\s+LGTS?|APPROACH\s+LIGHTS?|APPROACH\s+LIGHTING(\s+SYSTEM)?)\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
         - '\bALSF-?2\b[^.\n]*\bOPR\s+AS\b'
       exclude:
         - '^\W*IAP\b'
         - '\bAMDT\s*\d'
+        # SID/STAR NOTAMs are about the procedure (see sid_star). "ALS" there
+        # can be a navaid identifier (Alamosa VORTAC), not approach lights.
+        - '^\W*(STAR|SID|DP|ODP)\b'
     # Touchdown zone and centerline lights out: "RWY 8L TDZ LGT U/S",
     # "RWY 27R CL LGT OTS". Needed for CAT II/III and some lower minimums.
     runway_lighting:
@@ -221,6 +224,8 @@ notams:
       patterns:
         - '\b(TDZ|TDZL|CL|RCLL|CENTERLINE|CENTRELINE|CNTRLN)\s+(LGT|LGTS|LIGHTS?|LIGHTING)\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
         - '\bTDZ\s*/\s*CL\b[^.\n]*\b(U/S|OTS|UNUSABLE|UNSERVICEABLE|OUT OF SERVICE|NOT AVBL|UNAVBL|INOP)\b'
+      exclude:
+        - '^\W*(STAR|SID|DP|ODP)\b'
     # RVR sensors out: "RWY 08L RVR TDZ U/S", "RVRR RWY 27 OTS".
     rvr_out:
       severity: alert
@@ -230,6 +235,7 @@ notams:
       exclude:
         - '^\W*IAP\b'
         - '\bAMDT\s*\d'
+        - '^\W*(STAR|SID|DP|ODP)\b'
     # Runway shorter than published: displaced/relocated threshold, declared
     # distances (TORA/TODA/ASDA/LDA), "FIRST 1000FT CLSD" (also shows as a
     # runway closure), length changed. Check performance.
@@ -293,6 +299,9 @@ notams:
         - '\bPROCEDURE\s+(NA|NOT AUTHORIZED)\b'
       exclude:
         - '\bUNUSABLE\s+\d{3}'   # partial (radial / sector) restrictions
+        # A navaid named inside a SID/STAR NOTAM (e.g. a transition's VORTAC
+        # out) is about that procedure; sid_star decides if it matters.
+        - '^\W*(STAR|SID|DP|ODP)\b'
     # SIDs and STARs that are unusable, or whose altitude / speed
     # restrictions differ from the chart. A SID/STAR NOTAM is one that starts
     # with STAR/SID/DP/ODP or names "<NAME> <NUMBER> ARRIVAL/DEPARTURE".
@@ -328,7 +337,9 @@ notams:
   # EQUIPPED WITH ..." phrase naming any of these is ignored when matching
   # categories (the NOTAM still shows in the full list). Other exceptions,
   # and NA with no exception, are still flagged. Regular expressions,
-  # matched against the text after "EQUIPPED WITH".
+  # matched against the text after "EQUIPPED WITH" up to the next comma,
+  # period or line end. Leave this out to use these defaults; use [] to
+  # turn it off.
   equipped:
     - 'RADIO\s+AL\w*METER'     # also catches the FAA's "ALITMETER" typo
     - 'RADAR\s+AL\w*METER'
