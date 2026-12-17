@@ -411,6 +411,25 @@ def categories(cfg):
     return out
 
 
+# "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER": the part
+# after WITH is checked against notams.equipped in config.yaml.
+EXCEPT_EQUIPPED_RE = re.compile(
+    r"\b(?:PROCEDURE|PROC|APCH|APPROACH)?\s*(?:NA|N/A|NOT AUTHORIZED)\s+EXCEPT\s+(?:FOR\s+)?"
+    r"(?:ACFT|AIRCRAFT)\s+(?:EQUIPPED|EQPD|EQUIPED)\s+WITH\s+([^.\n]*)")
+
+
+def strip_equipped(text, equipped):
+    """Remove 'NA EXCEPT FOR ACFT EQUIPPED WITH X' phrases where X is
+    equipment we always have, so they don't match a category. Other
+    exceptions, and NA with no exception, are left alone."""
+    if not equipped:
+        return text
+
+    def repl(m):
+        return " " if any(p.search(m.group(1)) for p in equipped) else m.group(0)
+    return EXCEPT_EQUIPPED_RE.sub(repl, text)
+
+
 def active(notams, start, end):
     """NOTAMs in effect at any time between start and end (no end = PERM)."""
     return [n for n in notams if n["text"]
@@ -426,9 +445,10 @@ def classify(notams, eta, cfg, start=None, end=None):
     end = end or eta + timedelta(minutes=cfg["window_after_eta_minutes"])
     cats_cfg = categories(cfg)
     sev = {c["name"]: c["severity"] for c in cats_cfg}
+    equipped = [re.compile(p) for p in cfg.get("equipped") or []]
     hits = []
     for n in notams:
-        text = n["text"].upper()
+        text = strip_equipped(n["text"].upper(), equipped)
         if not text:
             continue
         if n["start"] and n["start"] > end:

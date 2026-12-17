@@ -293,11 +293,20 @@ notams:
         - '\bPROCEDURE\s+(NA|NOT AUTHORIZED)\b'
       exclude:
         - '\bUNUSABLE\s+\d{3}'   # partial (radial / sector) restrictions
+    # SIDs and STARs that are unusable, or whose altitude / speed
+    # restrictions differ from the chart. A SID/STAR NOTAM is one that starts
+    # with STAR/SID/DP/ODP or names "<NAME> <NUMBER> ARRIVAL/DEPARTURE".
+    # MOCA/MEA-only changes ("INCREASE ALL MOCA VALUES TO 8300") don't match.
     sid_star:
-      severity: info
+      severity: alert
       patterns:
-        - '^\W*(STAR|SID|DP|ODP)\b'
-        - '\bTAKEOFF\s+MINIMUMS\b'
+        # Not usable.
+        - '(?s)^(?=.*(^\W*(STAR|SID|DP|ODP)\b|\b[A-Z0-9]+\s+(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+(\(RNAV\)\s+)?(ARRIVAL|DEPARTURE)\b)).*\b(NA|N/A|NOT AUTHORIZED|NOT AVBL|UNAVBL|UNUSABLE|SUSPENDED|CLSD|CLOSED|DECOMMISSIONED|NOT IN USE)\b'
+        # Altitude or speed restrictions changed.
+        - '(?s)^(?=.*(^\W*(STAR|SID|DP|ODP)\b|\b[A-Z0-9]+\s+(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+(\(RNAV\)\s+)?(ARRIVAL|DEPARTURE)\b)).*\b(CROSS|CROSSING|AT OR ABOVE|AT OR BELOW|MAINTAIN|MAINT|EXPECT|SPEED|SPD|KIAS|\d{3}\s*KT|ALTITUDE RESTRICTION|ALT RESTRICTION|TOP ALTITUDE|DESCEND VIA|CLIMB VIA|CLIMB TO|DESCEND TO|DO NOT EXCEED)\b'
+      exclude:
+        # Chart amendment notices with nothing else.
+        - '(?s)^(?!.*\b(NA|NOT AUTHORIZED|UNUSABLE|SUSPENDED|CROSS|MAINTAIN|SPEED|KIAS|\d{3}\s*KT|AT OR ABOVE|AT OR BELOW)\b).*\bAMDT\s*\d'
     gps:
       severity: info
       patterns:
@@ -315,6 +324,17 @@ notams:
       patterns:
         - '^\W*OBST\b'
         - '\bOBST\s+(CRANE|TOWER|RIG|STACK|BLDG|ANT)'
+  # Equipment the aircraft always has. A "PROCEDURE NA EXCEPT FOR ACFT
+  # EQUIPPED WITH ..." phrase naming any of these is ignored when matching
+  # categories (the NOTAM still shows in the full list). Other exceptions,
+  # and NA with no exception, are still flagged. Regular expressions,
+  # matched against the text after "EQUIPPED WITH".
+  equipped:
+    - 'RADIO\s+AL\w*METER'     # also catches the FAA's "ALITMETER" typo
+    - 'RADAR\s+AL\w*METER'
+    - '\bGPS\b'                 # "SUITABLE RNAV SYSTEM WITH GPS"
+    - '\bGNSS\b'
+    - '\bRNAV\b'
   # A runway condition NOTAM is flagged only if any RWYCC (e.g. 5/5/3) is
   # at or below this value. 6 = dry; 5 = wet/good.
   rwycc_flag_at_or_below: 4
