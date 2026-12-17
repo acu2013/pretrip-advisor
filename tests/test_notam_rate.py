@@ -290,7 +290,7 @@ def test_page_shows_rate_limit_message(api):
     assert rep["notam_status"] == "pending"
     assert rep["notam_retry_at"] > api["clock"].t
     assert not any("NOTAMs" in e for e in rep["errors"])
-    assert "NOTAMs RSW: NOT PULLED YET" in checks.alert_text(rep)
+    assert "RSW NOTAMs: NOT PULLED YET" in checks.alert_text(rep)
     assert "ATL not pulled yet (rate limit)" in " ".join(rep["takeoff"]["notes"])
 
 
