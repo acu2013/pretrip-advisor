@@ -1,69 +1,255 @@
 """Destination NOTAMs from the FAA, filtered to the categories in config.yaml.
 
 Two FAA APIs are supported, picked with NOTAM_PROVIDER in .env:
-  nms     - FAA NOTAM Management Service API (api-nms.aim.faa.gov). Access is
-            requested from the FAA; uses FAA_CLIENT_ID / FAA_CLIENT_SECRET.
+  nms     - FAA NOTAM Management Service API (NMS-API), OAuth2 client
+            credentials. NMS_BASE_URL picks staging or production, so
+            switching is only an env change. Uses FAA_CLIENT_ID /
+            FAA_CLIENT_SECRET (NMS_CLIENT_ID / NMS_CLIENT_SECRET also work).
   legacy  - FAA NOTAM API (external-api.faa.gov/notamapi), key from
             api.faa.gov; same two variables.
   none    - skip NOTAMs.
+
+Check the connection from the container console with:
+  python -m pretrip.notams KATL
 """
 import base64
+import logging
 import os
 import re
+import sys
+import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import requests
 
 from . import http
 
-NMS_TOKEN_URL = "https://api-nms.aim.faa.gov/v1/auth/token"
-NMS_API = "https://api-nms.aim.faa.gov/nmsapi/v1/notams"
+log = logging.getLogger(__name__)
+
+# The FAA's test environment, from the onboarding email. Production is
+# https://api-nms.aim.faa.gov/nmsapi/v1 once access is granted.
+NMS_STAGING = "https://api-staging.cgifederal-aim.com/nmsapi/v1"
 LEGACY_API = "https://external-api.faa.gov/notamapi/v1/notams"
 
+RWY_RE = re.compile(r"\bRWY\s*(\d{1,2}[LRC]?(?:\s*/\s*\d{1,2}[LRC]?)?)\b")
 RWYCC_RE = re.compile(r"\b([0-6])/([0-6])/([0-6])\b")
 
+def _num_env(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+# Reuse an airport's NOTAMs this long, and space requests at least this far
+# apart. Staging allows one request per second (FAA NMS FAQ).
+NMS_CACHE_SECONDS = _num_env("NMS_CACHE_SECONDS", 600)
+NMS_MIN_INTERVAL = _num_env("NMS_MIN_INTERVAL_SECONDS", 1.1)
+
 _token = {"value": None, "expires": 0}
+_cache = {}
+_lock = threading.Lock()
+_last_call = [0.0]
+
+
+class NotamError(RuntimeError):
+    """A NOTAM fetch failed; the message is safe to show on the page."""
 
 
 def provider():
-    return os.environ.get("NOTAM_PROVIDER", "none").lower()
+    return os.environ.get("NOTAM_PROVIDER", "none").strip().lower()
+
+
+def _env(*names):
+    for n in names:
+        v = (os.environ.get(n) or "").strip()
+        if v:
+            return v
+    return None
 
 
 def _creds():
-    cid, secret = os.environ.get("FAA_CLIENT_ID"), os.environ.get("FAA_CLIENT_SECRET")
+    cid = _env("NMS_CLIENT_ID", "FAA_CLIENT_ID")
+    secret = _env("NMS_CLIENT_SECRET", "FAA_CLIENT_SECRET")
     if not cid or not secret:
-        raise RuntimeError("FAA_CLIENT_ID / FAA_CLIENT_SECRET not set")
+        raise NotamError("FAA_CLIENT_ID / FAA_CLIENT_SECRET not set")
     return cid, secret
 
 
-def _nms_token():
-    if _token["value"] and time.time() < _token["expires"]:
+def nms_base_url():
+    return (_env("NMS_BASE_URL") or NMS_STAGING).rstrip("/")
+
+
+def nms_token_url():
+    """NMS_TOKEN_URL if set, else <scheme>://<host>/v1/auth/token (the token
+    endpoint sits outside /nmsapi)."""
+    explicit = _env("NMS_TOKEN_URL")
+    if explicit:
+        return explicit
+    u = urlsplit(nms_base_url())
+    return f"{u.scheme}://{u.netloc}/v1/auth/token"
+
+
+def _short(r):
+    return f"HTTP {r.status_code} from {urlsplit(r.url).netloc}"
+
+
+def _nms_token(force=False):
+    if not force and _token["value"] and time.time() < _token["expires"]:
         return _token["value"]
     cid, secret = _creds()
+    url = nms_token_url()
     basic = base64.b64encode(f"{cid}:{secret}".encode()).decode()
-    r = requests.post(NMS_TOKEN_URL, data={"grant_type": "client_credentials"},
-                      headers={"Authorization": f"Basic {basic}"}, timeout=20)
-    r.raise_for_status()
-    data = r.json()
-    _token["value"] = data["access_token"]
-    _token["expires"] = time.time() + int(data.get("expires_in", 1800)) - 60
-    return _token["value"]
+    try:
+        r = requests.post(url, data={"grant_type": "client_credentials"},
+                          headers={"Authorization": f"Basic {basic}",
+                                   "User-Agent": http.USER_AGENT}, timeout=20)
+        if r.status_code in (400, 401):
+            # Some OAuth servers want the client id/secret in the form body.
+            r = requests.post(url, data={"grant_type": "client_credentials",
+                                         "client_id": cid, "client_secret": secret},
+                              headers={"User-Agent": http.USER_AGENT}, timeout=20)
+    except requests.RequestException as e:
+        raise NotamError(f"NOTAM login failed: {type(e).__name__}") from e
+    if r.status_code in (400, 401, 403):
+        raise NotamError(f"NOTAM login rejected ({_short(r)}): check FAA_CLIENT_ID / "
+                         "FAA_CLIENT_SECRET and NMS_BASE_URL")
+    if not r.ok:
+        raise NotamError(f"NOTAM login failed ({_short(r)})")
+    try:
+        data = r.json()
+        value = data["access_token"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise NotamError("NOTAM login answer had no access_token") from e
+    try:
+        life = int(str(data.get("expires_in", 1799)).strip())
+    except ValueError:
+        life = 1799
+    _token["value"] = value
+    _token["expires"] = time.time() + max(life - 60, 30)
+    return value
+
+
+def _throttle():
+    wait = _last_call[0] + NMS_MIN_INTERVAL - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    _last_call[0] = time.time()
+
+
+def _nms_get(location):
+    url = nms_base_url() + "/notams"
+    for attempt in (0, 1):
+        headers = {"Authorization": f"Bearer {_nms_token(force=attempt == 1)}",
+                   "nmsResponseFormat": "GEOJSON", "Accept": "application/json",
+                   "User-Agent": http.USER_AGENT}
+        _throttle()
+        try:
+            r = requests.get(url, params={"location": location}, headers=headers, timeout=30)
+        except requests.RequestException as e:
+            raise NotamError(f"NOTAM request failed: {type(e).__name__}") from e
+        if r.status_code in (401, 403) and attempt == 0:
+            continue  # token may have expired server-side: get a new one once
+        if r.status_code in (401, 403):
+            raise NotamError(f"NOTAM request refused ({_short(r)})")
+        if r.status_code == 429:
+            raise NotamError("NOTAM API rate limit hit, will retry on the next check")
+        if r.status_code == 408:
+            raise NotamError("NOTAM API timed out, will retry on the next check")
+        if not r.ok:
+            raise NotamError(f"NOTAM request failed ({_short(r)})")
+        if r.status_code == 204 or not r.content.strip():
+            return []
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise NotamError("NOTAM answer was not JSON") from e
+        if isinstance(body, dict) and str(body.get("status", "")).lower() == "failure":
+            errs = body.get("errors") or []
+            msg = "; ".join(str(e.get("message", e)) if isinstance(e, dict) else str(e)
+                            for e in errs[:2]) or "no reason given"
+            raise NotamError(f"NOTAM API reported failure: {msg[:200]}")
+        return features(body)
+    return []
+
+
+def features(data):
+    """The list of NOTAM records in an NMS answer. Tolerant of shape:
+    data.geojson[], a GeoJSON FeatureCollection, or a bare list."""
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict):
+        return []
+    inner = data.get("data", data)
+    if isinstance(inner, list):
+        return inner
+    if isinstance(inner, dict):
+        for key in ("geojson", "features", "items", "notams"):
+            v = inner.get(key)
+            if isinstance(v, list):
+                return v
+            if isinstance(v, dict) and isinstance(v.get("features"), list):
+                return v["features"]
+    return []
+
+
+def _nms_fetch(icao):
+    """NOTAMs for an airport. US domestic NOTAMs are keyed by the FAA
+    identifier (ATL), so try that too when the ICAO code (KATL) finds none."""
+    icao = icao.upper()
+    with _lock:
+        hit = _cache.get(icao)
+        if hit and time.time() - hit[0] < NMS_CACHE_SECONDS:
+            return hit[1]
+        items = _nms_get(icao)
+        if not items and len(icao) == 4 and icao[0] in "KP":
+            items = _nms_get(icao[1:])
+        _cache[icao] = (time.time(), items)
+        return items
 
 
 def fetch(icao):
     """Return a list of raw NOTAM records (dicts) for an airport."""
     p = provider()
     if p == "nms":
-        data = http.get_json(NMS_API, params={"location": icao}, headers={
-            "Authorization": f"Bearer {_nms_token()}", "nmsResponseFormat": "GEOJSON"})
-        return (data.get("data") or {}).get("geojson") or []
+        return _nms_fetch(icao)
     if p == "legacy":
         cid, secret = _creds()
         data = http.get_json(LEGACY_API, params={"icaoLocation": icao, "pageSize": 1000},
                              headers={"client_id": cid, "client_secret": secret})
         return data.get("items") or []
     return []
+
+
+def get(icao):
+    """Normalized, still-current NOTAMs for an airport. Raises NotamError
+    (or another exception) when they can't be fetched."""
+    out = []
+    for raw in fetch(icao):
+        n = normalize(raw)
+        # Drop cancelled NOTAMs and the NOTAMC records that cancel them.
+        if n["cancelled"] or n["type"] == "C":
+            continue
+        out.append(n)
+    # For US airports every international-format NOTAM duplicates a domestic
+    # one (FAA NMS FAQ), so show the domestic copy only.
+    if any(n["classification"].startswith("DOM") for n in out):
+        out = [n for n in out if not n["classification"].startswith("INT")]
+    return out
+
+
+def runways(text):
+    """Runway ends named in a NOTAM: 'RWY 16L/34R CLSD' -> {'16L', '34R'}.
+    Leading zeros dropped (RWY 09 -> '9')."""
+    out = set()
+    for m in RWY_RE.findall(text.upper()):
+        for end in m.split("/"):
+            end = end.strip().lstrip("0")
+            if end:
+                out.add(end)
+    return out
 
 
 def _find_notam(obj):
@@ -89,19 +275,38 @@ def _find_notam(obj):
 def _parse_time(s):
     if not s or not isinstance(s, str) or s.upper().startswith("PERM"):
         return None
+    s = s.strip()
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
-        return None
+        try:  # ICAO style YYMMDDHHMM, possibly with EST
+            t = datetime.strptime(s[:10], "%y%m%d%H%M")
+        except ValueError:
+            return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def normalize(raw):
     n = _find_notam(raw) or {}
+    text = n.get("text") or ""
+    if not text:
+        # Fall back to the ICAO-format message when there is no plain text.
+        tr = (((raw.get("properties") or {}).get("coreNOTAMData") or {})
+              .get("notamTranslation") or []) if isinstance(raw, dict) else []
+        for t in tr if isinstance(tr, list) else []:
+            if isinstance(t, dict) and (t.get("simpleText") or t.get("formattedText")):
+                text = t.get("simpleText") or t.get("formattedText")
+                break
+    cancelled = _parse_time(n.get("cancelationDate") or n.get("cancellationDate"))
     return {
-        "number": n.get("number") or n.get("id") or "",
-        "text": (n.get("text") or "").strip(),
+        "number": str(n.get("number") or n.get("id") or ""),
+        "location": n.get("icaoLocation") or n.get("location") or "",
+        "text": str(text).strip(),
         "start": _parse_time(n.get("effectiveStart")),
         "end": _parse_time(n.get("effectiveEnd")),
+        "cancelled": bool(cancelled and cancelled <= datetime.now(timezone.utc)),
+        "type": str(n.get("type") or "").upper(),
+        "classification": str(n.get("classification") or "").upper(),
     }
 
 
@@ -131,3 +336,27 @@ def classify(notams, eta, cfg, start=None, end=None):
         if cats:
             hits.append({"number": n["number"], "text": n["text"], "categories": cats})
     return hits
+
+
+def main(argv):
+    """Console check: python -m pretrip.notams KATL [KDFW ...]"""
+    logging.basicConfig(level=logging.INFO)
+    if provider() == "none":
+        print("NOTAM_PROVIDER is none: set it to nms (or legacy) first")
+        return 2
+    if provider() == "nms":
+        print(f"NMS base {nms_base_url()}, token {nms_token_url()}")
+    for icao in argv or ["KATL"]:
+        try:
+            ns = get(icao)
+        except Exception as e:
+            print(f"{icao}: NOTAMs unavailable: {e}")
+            return 1
+        print(f"{icao}: {len(ns)} NOTAMs")
+        for n in ns[:5]:
+            print(f"  {n['number']} {n['text'][:100]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -9,13 +9,11 @@
 All numbers come from config.yaml (weather.thunderstorms,
 weather.exemption_10332 and approaches).
 """
-import re
 from datetime import timedelta
 
 from . import notams as notam_mod
 from . import canada, weather
 
-RWY_RE = re.compile(r"\bRWY\s*0?(\d{1,2}[LRC]?)\b")
 
 
 def _rwy(r):
@@ -44,7 +42,7 @@ def approach_outages(approach, raw_notams, start, end, ncfg):
         cats = set(n["categories"]) & {"ils_out", "runway_closure"}
         if not cats:
             continue
-        rwys = {_rwy(r) for r in RWY_RE.findall(n["text"].upper())}
+        rwys = notam_mod.runways(n["text"])
         if rwy and rwy in rwys:
             affecting.append(n["text"])
         elif "ils_out" in cats and (not rwys or not rwy):

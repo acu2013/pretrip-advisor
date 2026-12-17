@@ -11,7 +11,7 @@ def check_leg(leg, cfg):
     dest_icao = airports.icao(leg.dest)
     rep = {"leg": leg, "errors": [], "weather": None, "metar": None,
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
-           "wx": None, "wx_note": None, "takeoff": None}
+           "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off"}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -28,12 +28,13 @@ def check_leg(leg, cfg):
     raw_notams = None
     if notams.provider() != "none":
         try:
-            raw = [notams.normalize(n) for n in notams.fetch(dest_icao)]
-            raw_notams = raw
-            rep["notams"] = notams.classify(raw, leg.arr, cfg["notams"])
+            raw_notams = notams.get(dest_icao)
+            rep["notams"] = notams.classify(raw_notams, leg.arr, cfg["notams"])
+            rep["notam_status"] = "ok"
         except Exception as e:
             log.warning("NOTAM check failed for %s: %s", dest_icao, e)
-            rep["errors"].append(f"NOTAMs unavailable: {e}")
+            rep["notam_status"] = "unavailable"
+            rep["errors"].append(f"NOTAMs unavailable for {leg.dest}: {e}")
 
     try:
         events = atc.fetch()
@@ -76,10 +77,16 @@ def check_leg(leg, cfg):
 def check_takeoff(leg, cfg):
     icao = airports.icao(leg.origin)
     taf, metar = weather.fetch_taf(icao), weather.fetch_metar(icao)
-    raw = None
+    raw, note = None, None
     if notams.provider() != "none":
-        raw = [notams.normalize(n) for n in notams.fetch(icao)]
+        try:
+            raw = notams.get(icao)
+        except Exception as e:
+            log.warning("NOTAM check failed for %s: %s", icao, e)
+            note = f"NOTAMs unavailable for {leg.origin}: {e}"
     out = takeoff.check(leg, taf, metar, cfg.get("approaches") or {}, raw, cfg)
+    if note:
+        out["notes"].append(note)
     out["metar"] = weather.metar_summary(metar)
     return out
 
@@ -144,7 +151,9 @@ def alert_text(rep):
     if t:
         lines.append(f"Takeoff alt {leg.origin}: {t['status']} (mins: {t['minimums']})")
         lines += [f"  {r}" for r in t["reasons"] + t["notes"]]
-    if rep["notams"] is None:
+    if rep.get("notam_status") == "unavailable":
+        lines.append(f"NOTAMs {leg.dest}: UNAVAILABLE (see below)")
+    elif rep["notams"] is None:
         lines.append("NOTAMs: not checked")
     elif rep["notams"]:
         lines.append(f"NOTAMs {leg.dest}:")

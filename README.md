@@ -150,7 +150,9 @@ commented.
 |---|---|
 | `FEED_URL` | Your schedule's iCal link. Treat it like a password. |
 | `NOTAM_PROVIDER` | `nms`, `legacy` or `none` (see below) |
-| `FAA_CLIENT_ID`, `FAA_CLIENT_SECRET` | FAA API credentials |
+| `FAA_CLIENT_ID`, `FAA_CLIENT_SECRET` | FAA API credentials (OAuth2 client id and secret for NMS) |
+| `NMS_BASE_URL` | NMS-API base URL: staging `https://api-staging.cgifederal-aim.com/nmsapi/v1` (default) or production `https://api-nms.aim.faa.gov/nmsapi/v1` |
+| `NMS_TOKEN_URL` | Optional. Defaults to `<host>/v1/auth/token` |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | ntfy topic (use a long random name) and optional token |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram bot alerts |
 
@@ -173,6 +175,50 @@ api.faa.gov) to the NOTAM Management Service (NMS) API, which needs access
 requested from the FAA (see faa.gov/about/initiatives/notam). Both are
 supported; set `NOTAM_PROVIDER` to the one you have credentials for. Until
 then NOTAMs show as "not configured" and everything else still works.
+
+**NMS-API setup** (OAuth2 client credentials):
+
+1. From the FAA's encrypted credentials file, copy the client id (key) and
+   secret into `FAA_CLIENT_ID` and `FAA_CLIENT_SECRET` (Unraid: the masked
+   fields in the container settings). Never put them in `config.yaml` or Git.
+2. Set `NOTAM_PROVIDER=nms`. `NMS_BASE_URL` defaults to the FAA test
+   environment. When production access is granted, change only
+   `NMS_BASE_URL` (and the credentials if the FAA issues new ones).
+3. Check the connection from the container console (Unraid: Docker tab,
+   container icon, Console):
+
+   ```
+   python -m pretrip.notams KATL
+   ```
+
+   It prints the URLs in use and the first few NOTAMs, or why it failed.
+
+How it works: the app gets a bearer token from `<host>/v1/auth/token`
+(HTTP Basic with the client id and secret, form body fallback), keeps it in
+memory until a minute before it expires, and gets a new one if the API
+rejects it. It asks `GET <NMS_BASE_URL>/notams?location=KATL` with
+`nmsResponseFormat: GEOJSON`, and if a US ICAO code finds nothing it asks
+again with the FAA identifier (`ATL`). Answers are cached for 10 minutes and
+requests are spaced at least a second apart (the test environment's limit);
+`NMS_CACHE_SECONDS` and `NMS_MIN_INTERVAL_SECONDS` change those. Cancelled
+NOTAMs and their NOTAMC records are dropped, and for US airports the
+international-format duplicates are hidden (the FAA FAQ says each one
+repeats a domestic NOTAM).
+
+**Before switching to production:** the FAA FAQ lists the production limit
+as one data pull every 3 minutes (more needs FAA approval), and rate-limit
+violations come back as HTTP 429. Per-airport lookups like this app's fit
+the test environment's one-per-second limit; for production, ask the FAA
+whether a few per-airport lookups per leg are acceptable, or set
+`NMS_MIN_INTERVAL_SECONDS=180` and a long `NMS_CACHE_SECONDS`. A 429 shows as
+"NOTAMs unavailable" on that leg rather than breaking anything.
+
+NOTAMs for the destination feed the runway closure / ILS-GS / RWYCC flags,
+the Exemption 10332 approach availability test and the Canadian runway
+count; departure NOTAMs feed the takeoff alternate approach check. If the
+API can't be reached, the leg shows **NOTAMs unavailable** with the reason,
+the alert says so, and the `require_notam_check` settings decide whether the
+exemption and Canadian rule can still be used.
 
 ## Ops-spec rules
 

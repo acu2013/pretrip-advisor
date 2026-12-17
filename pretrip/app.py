@@ -143,7 +143,7 @@ Test flights are kept apart from your feed and get alerts like real legs.</form>
   {{ mc.reasons|join(', ') }}{% endif %}</div><pre>{{ r.metar }}</pre>{% endif %}
   {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
   <pre>{{ r.taf_raw }}</pre>{% endif %}
-  <div>NOTAMs {{ l.dest }}: {% if r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
+  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
   {% for n in r.notams or [] %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
   {% for apt, evs in r.atc.items() %}<div>ATC {{ apt }}:
     {% if not evs %}no delays reported{% endif %}
