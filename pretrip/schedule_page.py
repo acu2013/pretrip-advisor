@@ -23,6 +23,7 @@ th{background:#f3f3f3}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
 pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem;margin:0}
 .ln{display:block}.ln-report{font-weight:700}.ln-leg{color:#1a4f1a}.ln-ignored{color:#999}
+.ln-why{font-style:italic}
 .ln-unknown,.ln-skipped{background:#fde0e0;color:#900;font-weight:700}
 .z{color:#555}
 </style></head><body>
@@ -40,6 +41,7 @@ Re-read every {{ refresh_minutes }} min.
 <a href="/schedule{{ '' if show_past else '?past=1' }}">{{ 'hide past' if show_past else 'show past too' }}</a>).
 {% if n_problems %}<span class="warn"><b>{{ n_problems }} line{{ 's' if n_problems != 1 }} not understood or skipped</b>, highlighted in red below.</span>
 {% else %}Every line was understood.{% endif %}</p>
+{% if exported %}<p class="note">Exported from MiCrew: <b>{{ exported }}</b>{% if exported_ago %} ({{ exported_ago }} ago){% endif %}.</p>{% endif %}
 
 {% if tests %}<h2>Test flights</h2>
 <table><tr><th>Date</th><th>Flight</th><th>Route</th><th>Local</th><th>Zulu</th><th></th></tr>
@@ -68,8 +70,8 @@ Re-read every {{ refresh_minutes }} min.
 <td>{{ l.equipment }}</td><td>{% if l.deadhead %}<span class="badge DH">DH {{ l.prefix }}</span>{% elif l.prefix %}<span class="note">prefix {{ l.prefix }}</span>{% endif %}</td></tr>{% endfor %}
 </table>{% endif %}
 {% if e.description %}<details{% if e.bad %} open{% endif %}><summary class="note">Raw description from the feed</summary>
-<pre>{% for text, kind, why in e.lines %}<span class="ln ln-{{ kind }}" title="{{ kind }}{{ ': ' ~ why if why }}">{{ text if text else ' ' }}{% if kind in ('unknown', 'skipped') %}   &larr; {{ 'skipped' if kind == 'skipped' else 'not understood' }}{{ ': ' ~ why if why }}{% endif %}</span>{% endfor %}</pre>
-<div class="note">Bold: report lines. Green: legs. Grey: ignored (layover, hotel). Red: not understood or skipped.</div></details>{% endif %}
+<pre>{% for text, kind, why in e.lines %}<span class="ln ln-{{ kind }}" title="{{ kind }}{{ ': ' ~ why if why }}">{{ text if text else ' ' }}{% if kind == 'ignored' and why in known_why %}<span class="ln-why">   &larr; {{ why }}</span>{% endif %}{% if kind in ('unknown', 'skipped') %}   &larr; {{ 'skipped' if kind == 'skipped' else 'not understood' }}{{ ': ' ~ why if why }}{% endif %}</span>{% endfor %}</pre>
+<div class="note">Bold: report lines. Green: legs. Grey: ignored (layover, hotel, MiCrew export time, pay totals). Red: not understood or skipped.</div></details>{% endif %}
 </div>{% endfor %}
 <footer class="note" style="margin-top:2rem;border-top:1px solid #ddd;padding-top:.4rem">Pre-trip advisor version {{ version }}</footer>
 </body></html>"""
@@ -91,6 +93,28 @@ def _end_utc(e):
     if isinstance(v, datetime):
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
     return datetime.combine(v, datetime.min.time(), tzinfo=timezone.utc)
+
+
+KNOWN_WHY = ("MiCrew export time", "pay totals header", "pay detail", "ignore_lines in config.yaml")
+
+
+def _ago(now, t):
+    mins = int((now - t).total_seconds() // 60)
+    if mins < 0:
+        return None
+    if mins >= 48 * 60:
+        return f"{mins // 1440} days"
+    return f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
+
+
+def _exported(events, now):
+    """The latest MiCrew export time found in any event, as page text."""
+    parsed = [e.exported for e in events if getattr(e, "exported", None)]
+    if parsed:
+        t = max(parsed)
+        return t.strftime("%d %b %H:%MZ"), _ago(now, t)
+    raw = [e.exported_text for e in events if getattr(e, "exported_text", "")]
+    return (raw[0], None) if raw else (None, None)
 
 
 def _view(e):
@@ -119,6 +143,7 @@ def render(c, state, lock, show_past=False, now=None):
     if not show_past:
         events = [e for e in events if _end_utc(e) >= cutoff]
     views = [_view(e) for e in events]
+    exported, exported_ago = _exported(state.get("events") or [], now)
     try:
         tests = [l for l in testflights.legs() if show_past or l.arr >= cutoff]
     except Exception:
@@ -133,4 +158,5 @@ def render(c, state, lock, show_past=False, now=None):
         n_problems=sum(v["problems"] for v in views),
         refreshed=refreshed.strftime("%d %b %H:%MZ") if refreshed else None, refreshed_ago=ago,
         error=error, error_at=error_at.strftime("%d %b %H:%MZ") if error_at else None,
-        refresh_minutes=c["schedule"]["refresh_minutes"], version=version.get())
+        refresh_minutes=c["schedule"]["refresh_minutes"], version=version.get(),
+        exported=exported, exported_ago=exported_ago, known_why=KNOWN_WHY)

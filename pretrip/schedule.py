@@ -82,14 +82,72 @@ def _year_for(month, start):
 FLIGHTISH_RE = re.compile(r"[A-Z]{2}\d{1,4}\b.*\b[A-Z]{3}\s*-\s*[A-Z]{3}\b")
 LAYOVER_RE = re.compile(r"^\s*LAYOVER\b", re.I)
 
+# Known lines that are not schedule data. Kept visible (grey) on the schedule page.
+# "This data imported on 16Dec at 13:58 (GMT -06:00)": when MiCrew exported the feed.
+EXPORT_RE = re.compile(
+    r"^\s*This\s+data\s+(?:was\s+)?(?:imported|exported)\s+on\s+(?P<when>.+?)\s*$", re.I)
+EXPORT_WHEN_RE = re.compile(
+    r"^(?P<day>\d{1,2})\s*(?P<mon>[A-Za-z]{3})[A-Za-z]*\.?(?:\s*(?P<year>\d{2}|\d{4})\b)?"
+    r"(?:\s*(?:at|@|,)?\s*(?P<h>\d{1,2}):?(?P<m>\d{2}))?"
+    r"(?:\s*\(?\s*(?:GMT|UTC|Z)\s*(?P<sign>[+-])\s*(?P<oh>\d{1,2}):?(?P<om>\d{2})?\s*\)?)?", re.I)
+# "TOTALS": header of the pay summary.
+TOTALS_RE = re.compile(r"^\s*(?:TRIP\s+|PAIRING\s+)?TOTALS?\s*:?\s*$", re.I)
+# "21:11TL\t16:49BL\t04:22CR00:00M/U": pay times (TL, BL, CR, M/U, ...), any spacing.
+PAY_ITEM = r"\d{1,4}:\d{2}\s*[A-Z][A-Z/]{0,5}"
+PAY_RE = re.compile(rf"^\s*(?:{PAY_ITEM}\s*)+$", re.I)
 
-def parse_description(text, trip, start, deadhead_prefixes=("DD", "D"), lines=None):
+
+def parse_export_time(when, start=None):
+    """Read "16Dec at 13:58 (GMT -06:00)" as a UTC datetime, or None. Without a
+    year in the text, the year nearest the event's `start` date is used."""
+    m = EXPORT_WHEN_RE.match(when.strip())
+    if not m or not m.group("h"):
+        return None
+    mon = MONTHS.get(m.group("mon").upper())
+    y = m.group("year")
+    y = (2000 + int(y) if len(y) == 2 else int(y)) if y else (_year_for(mon, start) if start and mon else None)
+    if not mon or not y:
+        return None
+    off = timedelta(0)
+    if m.group("sign"):
+        off = timedelta(hours=int(m.group("oh")), minutes=int(m.group("om") or 0))
+        if m.group("sign") == "-":
+            off = -off
+    try:
+        local = datetime(y, mon, int(m.group("day")), int(m.group("h")), int(m.group("m")),
+                         tzinfo=timezone(off))
+    except ValueError:
+        return None
+    return local.astimezone(timezone.utc)
+
+
+def known_ignorable(line, extra=()):
+    """Why a non-leg line is known to be harmless, or None."""
+    if EXPORT_RE.match(line):
+        return "MiCrew export time"
+    if TOTALS_RE.match(line):
+        return "pay totals header"
+    if PAY_RE.match(line):
+        return "pay detail"
+    for rx in extra:
+        if rx.search(line):
+            return "ignore_lines in config.yaml"
+    return None
+
+
+def compile_ignore(patterns):
+    """Compile the schedule.ignore_lines regexes from config.yaml (case-insensitive)."""
+    return [re.compile(p, re.I) for p in (patterns or [])]
+
+
+def parse_description(text, trip, start, deadhead_prefixes=("DD", "D"), lines=None, ignore=()):
     """Return the legs in one trip's description. `start` is the event start date.
 
     If `lines` is a list, one (text, kind, note) tuple is added per line so
     the schedule page can show what the parser did with it. Kinds:
     report, leg, ignored (blank, layover and hotel lines), skipped (a leg the
-    parser recognised but could not use) and unknown (not understood)."""
+    parser recognised but could not use) and unknown (not understood).
+    `ignore` is a list of compiled regexes for more harmless lines."""
     legs = []
     report = None      # (date, time) of the current duty day's report
     prev_arr = None    # UTC arrival of the previous leg in this duty day
@@ -127,6 +185,8 @@ def parse_description(text, trip, start, deadhead_prefixes=("DD", "D"), lines=No
             if LAYOVER_RE.match(line):
                 in_layover = True
                 note(line, "ignored", "layover")
+            elif (why := known_ignorable(line, ignore)):
+                note(line, "ignored", why)
             elif FLIGHTISH_RE.search(line.upper()):
                 note(line, "unknown", "looks like a flight but the format was not recognised")
             elif in_layover:
@@ -193,6 +253,8 @@ class Event:
     description: str
     legs: list = field(default_factory=list)
     lines: list = field(default_factory=list)   # (text, kind, note)
+    exported: object = None  # UTC time MiCrew exported the feed ("This data imported on ...")
+    exported_text: str = ""
 
     @property
     def problems(self):
@@ -213,8 +275,10 @@ class Event:
         return s
 
 
-def parse_feed(data, deadhead_prefixes=("DD", "D")):
-    """Return (legs sorted by departure, events sorted by start)."""
+def parse_feed(data, deadhead_prefixes=("DD", "D"), ignore_lines=()):
+    """Return (legs sorted by departure, events sorted by start). `ignore_lines`
+    are extra regexes (strings) for harmless description lines."""
+    ignore = compile_ignore(ignore_lines)
     cal = Calendar.from_ical(data)
     legs, events = [], []
     for ev in cal.walk("VEVENT"):
@@ -225,10 +289,16 @@ def parse_feed(data, deadhead_prefixes=("DD", "D")):
         e = Event(summary=summary, trip=summary.split(" ")[0], start=start, end=end, description=desc)
         if desc:
             sdate = start.date() if isinstance(start, datetime) else start
-            e.legs = parse_description(desc, e.trip, sdate, tuple(deadhead_prefixes), e.lines)
+            e.legs = parse_description(desc, e.trip, sdate, tuple(deadhead_prefixes), e.lines, ignore)
+            for ln in desc.splitlines():
+                m = EXPORT_RE.match(ln)
+                if m:
+                    e.exported_text = m.group("when")
+                    e.exported = parse_export_time(e.exported_text, sdate)
+                    break
             legs += e.legs
             if not e.legs and not e.looks_like_trip and not any(
-                    k == "skipped" or why for _, k, why in e.lines):
+                    k == "skipped" or (k == "unknown" and why) for _, k, why in e.lines):
                 # Vacation, training, days off: their text is not schedule data.
                 e.lines = [(t, "ignored", "not a trip") if k == "unknown" else (t, k, why)
                            for t, k, why in e.lines]

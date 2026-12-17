@@ -11,6 +11,11 @@ schedule:
   days_ahead: 7                # legs shown on the status page
   # Leg prefixes that mean "deadhead" (shown, but not treated as flown).
   deadhead_prefixes: ["DD", "D"]
+  # Extra description lines to treat as harmless (grey, not red) on the
+  # Synced schedule page. Regexes, case-insensitive. The MiCrew export time,
+  # TOTALS and pay lines (21:11TL 16:49BL ...) are already known.
+  # Example: ignore_lines: ["^\\s*CREW\\s*:"]
+  ignore_lines: []
 
 weather:
   # Alternate required if the forecast at the destination drops BELOW
