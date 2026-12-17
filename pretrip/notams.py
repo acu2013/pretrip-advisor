@@ -504,6 +504,65 @@ def strip_equipped(text, equipped):
     return EXCEPT_EQUIPPED_RE.sub(repl, text)
 
 
+# Used when config.yaml has no notams.ignore (an older copy): VTOL-only
+# items (V-22 / F-35B / Harrier ops, "AD AP CLSD TO V-22 VTOL").
+DEFAULT_IGNORE = [
+    r"\bVTOL\b",
+    r"\bSTOVL\b",
+    r"\bVERTICAL\s+(TAKE\s*OFF|TKOF|LANDING|LDG)\b",
+    r"\bTILT\s*ROTOR\b",
+    r"\bCLSD\s+TO\s+([A-Z]{0,2}V-?22|F-?35B|AV-?8B?|HARRIER)\b",
+]
+
+
+def ignore_patterns(cfg):
+    """notams.ignore from config.yaml, compiled. Missing = DEFAULT_IGNORE;
+    [] turns it off."""
+    pats = cfg.get("ignore", DEFAULT_IGNORE)
+    return [re.compile(p) for p in (DEFAULT_IGNORE if pats is None else pats)]
+
+
+# Order flagged NOTAMs are listed in, on the page and in the alert. Used
+# when config.yaml has no notams.priority. A group with no categories
+# takes every category not named in another group.
+DEFAULT_PRIORITY = [
+    {"label": "Airport closures", "categories": ["airport_closed"]},
+    {"label": "Runway closures", "categories": ["runway_closure"]},
+    {"label": "Runway length changes", "categories": ["runway_length"]},
+    {"label": "Approach restrictions", "categories": [
+        "ils_out", "approach_lighting", "runway_lighting", "rvr_out", "navaid_approach", "gps"]},
+    {"label": "SID/STAR restrictions", "categories": ["sid_star"]},
+    {"label": "Other", "categories": []},
+]
+
+
+def priority_groups(cfg):
+    """[(rank, label, set of categories or None for 'the rest')], rank from 1."""
+    groups = cfg.get("priority") or DEFAULT_PRIORITY
+    out = []
+    for i, g in enumerate(groups, 1):
+        if isinstance(g, str):
+            g = {"label": g.replace("_", " ").capitalize(), "categories": [g]}
+        cats = g.get("categories") or []
+        if isinstance(cats, str):
+            cats = [cats]
+        out.append((i, str(g.get("label") or f"Group {i}"), set(cats) or None))
+    if not any(c is None for _, _, c in out):
+        out.append((len(out) + 1, "Other", None))
+    return out
+
+
+def priority_of(categories, groups):
+    """(rank, label) of the highest-priority group any of the categories is in."""
+    rest = next((g for g in groups if g[2] is None), None)
+    best = None
+    for c in categories:
+        g = next((g for g in groups if g[2] and c in g[2]), rest)
+        if g and (best is None or g[0] < best[0]):
+            best = g
+    return (best[0], best[1]) if best else (len(groups) + 1, "Other")
+
+
 def active(notams, start, end):
     """NOTAMs in effect at any time between start and end (no end = PERM)."""
     return [n for n in notams if n["text"]
@@ -521,8 +580,12 @@ def classify(notams, eta, cfg, start=None, end=None):
     sev = {c["name"]: c["severity"] for c in cats_cfg}
     eq = cfg.get("equipped", DEFAULT_EQUIPPED)
     equipped = [re.compile(p) for p in (DEFAULT_EQUIPPED if eq is None else eq)]
+    ignore = ignore_patterns(cfg)
+    groups = priority_groups(cfg)
     hits = []
     for n in notams:
+        if any(p.search(n["text"].upper()) for p in ignore):
+            continue  # still in the full list (active())
         text = strip_equipped(n["text"].upper(), equipped)
         if not text:
             continue
@@ -539,9 +602,12 @@ def classify(notams, eta, cfg, start=None, end=None):
             elif not codes and "DRY" in text:
                 cats.remove("runway_condition")
         if cats:
+            rank, label = priority_of(cats, groups)
             hits.append({"number": n["number"], "text": n["text"], "categories": cats,
-                         "severity": min((sev[c] for c in cats), key=_RANK.get)})
-    hits.sort(key=lambda h: _RANK[h["severity"]])
+                         "severity": min((sev[c] for c in cats), key=_RANK.get),
+                         "priority": rank, "group": label})
+    # Alerts before info; within each, by priority group (stable otherwise).
+    hits.sort(key=lambda h: (_RANK[h["severity"]], h["priority"]))
     return hits
 
 

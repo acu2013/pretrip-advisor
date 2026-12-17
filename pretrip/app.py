@@ -103,6 +103,7 @@ body{font-family:system-ui,sans-serif;margin:1rem;max-width:960px;color:#222}
 .OK{background:#d8f0d8}.NEAR{background:#fff0b3}.ALT{background:#f7c6c6}.UNK{background:#e4e4e4}.EXM{background:#cfe3fa}.PASS{color:#1a6b1a}.FAIL{color:#a40000}.WARN{color:#8a6d00}pre.info{color:#555}
 pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
+.prio{font-size:.8rem;font-weight:600;color:#444;margin:.5rem 0 0;text-transform:uppercase;letter-spacing:.03em}
 table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th{border-bottom:1px solid #ddd;padding:.2rem .4rem;text-align:left}
 </style></head><body>
 <h1>Pre-trip advisor</h1>
@@ -208,7 +209,7 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   {% set flagged = (r.notams or [])|selectattr('severity', 'equalto', 'alert')|list %}
   {% set info = (r.notams or [])|selectattr('severity', 'equalto', 'info')|list %}
   <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notam_status == 'pending' %}<span class="WARN">not pulled yet, waiting for the rate limit (see top of page)</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}{% if r.notams_pulled %} <span class="note">(pulled {{ ago(r.notams_pulled) }} ago)</span>{% endif %}</div>
-  {% for n in flagged %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% set ns = namespace(group=none) %}{% for n in flagged %}{% if n.group and n.group != ns.group %}{% set ns.group = n.group %}<div class="prio">{{ n.priority }}. {{ n.group }}</div>{% endif %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
   {% if info %}<details><summary class="note">{{ info|length }} info NOTAM{{ 's' if info|length != 1 }} for {{ l.dest }} (not flagged)</summary>
   {% for n in info %}<pre class="info">[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}</details>{% endif %}
   {% if r.notams_all is not none %}<details><summary class="note">All {{ r.notams_all|length }} {{ l.dest }} NOTAMs in effect around ETA ({{ r.notams_total }} on file)</summary>

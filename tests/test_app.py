@@ -69,19 +69,23 @@ def test_all_notams_listed(client, monkeypatch):
                     "type": "N", "classification": "DOM"}
         old = datetime.now(timezone.utc) - timedelta(days=30)
         return [n("12/001", "RWY 08L/26R CLSD"), n("12/002", "TWY B CLSD"),
-                n("12/004", "SVC ATIS U/S"),
+                n("12/004", "SVC ATIS U/S"), n("12/005", "AD AP CLSD TO V-22 VTOL"),
+                n("12/006", "AD AP CLSD"),
                 n("12/003", "SVC TWR CLSD", end=old)]   # ended: not listed
     monkeypatch.setattr(notams, "get", fake)
     soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
     add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
     page = client.get("/?all=1").get_data(as_text=True)
-    assert "All 3 DEN NOTAMs in effect around ETA (4 on file" in page
-    # Flagged on top, info only inside a collapsed list.
+    assert "All 5 DEN NOTAMs in effect around ETA (6 on file" in page
+    # Flagged on top in priority groups, info only inside a collapsed list.
     top = page.split("info NOTAM")[0]
     assert "[runway_closure] RWY 08L/26R CLSD" in top and "SVC ATIS" not in top
+    assert top.index("1. Airport closures") < top.index("[airport_closed] AD AP CLSD") \
+        < top.index("2. Runway closures") < top.index("RWY 08L/26R")
+    assert "VTOL" not in top and "12/005 AD AP CLSD TO V-22 VTOL" in page
     assert "1 info NOTAM for DEN (not flagged)" in page
     assert "12/002 TWY B CLSD" in page and "12/003" not in page
-    assert "All 3 ATL NOTAMs in effect around departure" in page
+    assert "All 5 ATL NOTAMs in effect around departure" in page
 
 
 def test_approach_table_on_page(client, monkeypatch):
