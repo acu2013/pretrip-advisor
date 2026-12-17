@@ -258,8 +258,8 @@ and a `severity`:
 
 - **alert**: shown, listed in the leg's flags, and counts as an issue for
   `alerts.send: issues`.
-- **info**: shown on the page and in the alert text (marked "info"), but not
-  a flag.
+- **info**: not flagged. On the page they sit in a collapsed "info NOTAMs"
+  list under the flagged ones; the alert only gives their count.
 - **off**: not checked.
 
 Defaults:
@@ -281,7 +281,7 @@ Defaults:
 | `airport_hours` | info | operating hours changed, curfew |
 | `tower_atis` | info | tower closed, ATIS out (not lit-obstacle towers) |
 | `navaid_approach` | info | VOR/NDB/TACAN out, FDC "PROCEDURE NA" |
-| `sid_star` | info | FDC STAR / SID / DP / takeoff minimums NOTAMs |
+| `sid_star` | alert | SID/STAR not authorized/unusable, or altitude/speed restrictions changed (MOCA/MEA-only changes ignored) |
 | `gps` | info | GPS/GNSS unreliable or may not be available |
 | `taxiway_apron` | off | taxiway/apron/ramp closures (very common) |
 | `obstacles` | off | cranes, towers and other obstacles (very common) |

@@ -60,7 +60,8 @@ def severity(text):
     ("NAV ATL VORTAC U/S", ["navaid_approach"]),
     ("IAP HARTSFIELD - JACKSON ATLANTA INTL, ATLANTA, GA.\nRNAV (GPS) Y RWY 26R, AMDT 2...\n"
      "PROCEDURE NA.", ["navaid_approach"]),
-    ("STAR HARTSFIELD-JACKSON ATLANTA INTL, ATLANTA, GA.\nCHPPR FOUR ARRIVAL...", ["sid_star"]),
+    ("STAR HARTSFIELD-JACKSON ATLANTA INTL, ATLANTA, GA.\nCHPPR FOUR ARRIVAL (RNAV)...\n"
+     "CROSS JJEDI AT OR ABOVE FL240. ALL OTHER DATA REMAINS AS PUBLISHED.", ["sid_star"]),
     ("NAV GPS (INCLUDING WAAS, GBAS) MAY NOT BE AVBL WI A 210NM RADIUS", ["gps"]),
     ("RWY 9 BA POOR", ["braking_action"]),
 ])
@@ -166,3 +167,29 @@ def test_no_equipped_list_keeps_old_behaviour():
 def test_excepted_notam_still_in_full_list():
     n = notams.normalize(feature("PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER"))
     assert notams.active([n], ETA, ETA) == [n]
+
+
+@pytest.mark.parametrize("text", [
+    "STAR DENVER INTL, DENVER, CO.\nLARKS ONE ARRIVAL...\nPROCEDURE NA.",
+    "SID DENVER INTL. YELLOW FOUR DEPARTURE: NOT AUTHORIZED.",
+    "DP ATLANTA. PLMMR TWO DEPARTURE (RNAV): DO NOT EXCEED 250 KT UNTIL ZOMAN.",
+    "STAR DENVER. BAYLR THREE ARRIVAL... EXPECT TO CROSS QUAIL AT 12000 AND 250 KT.",
+    "DANDD ONE ARRIVAL: CROSS DANDD AT OR BELOW 17000.",
+])
+def test_sid_star_unusable_or_restriction_changed(text):
+    assert "sid_star" in cats(text)
+    assert severity(text) == "alert"
+
+
+@pytest.mark.parametrize("text", [
+    "STAR DENVER INTL, DENVER, CO.\nDANDD ONE ARRIVAL: INCREASE ALL MOCA VALUES TO 8300. "
+    "ALL OTHER DATA REMAINS AS PUBLISHED.",
+    "DANDD ONE ARRIVAL: INCREASE ALL MOCA VALUES TO 8300. ALL OTHER DATA REMAINS AS PUBLISHED.",
+    "STAR DENVER. FOO THREE ARRIVAL: CHANGE MEA BTN A AND B TO 9000.",
+    "DP ATLANTA INTL. TAKEOFF MINIMUMS AND (OBSTACLE) DEPARTURE PROCEDURES AMDT 5. "
+    "RWY 9 TEMPORARY CRANE 1200 MSL.",
+    "STAR DENVER. LARKS ONE ARRIVAL: PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH SUITABLE RNAV "
+    "SYSTEM WITH GPS.",
+])
+def test_sid_star_minor_changes_not_flagged(text):
+    assert "sid_star" not in cats(text)
