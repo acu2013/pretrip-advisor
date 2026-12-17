@@ -168,11 +168,14 @@ def alert_text(rep):
     elif rep["notams"] is None:
         lines.append("NOTAMs: not checked")
     elif rep["notams"]:
-        lines.append(f"NOTAMs {leg.dest}:")
-        for n in rep["notams"]:
-            tag = "" if n.get("severity", "alert") == "alert" else "info "
-            lines.append(f"  {tag}[{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
+        flagged = [n for n in rep["notams"] if n.get("severity", "alert") == "alert"]
+        info = len(rep["notams"]) - len(flagged)
+        lines.append(f"NOTAMs {leg.dest}:" + ("" if flagged else " none flagged"))
+        for n in flagged:
+            lines.append(f"  [{', '.join(c.replace('_', ' ') for c in n['categories'])}] "
                          f"{' '.join(n['text'].split())[:200]}")
+        if info:
+            lines.append(f"  (+{info} info NOTAM{'s' if info != 1 else ''}, see page)")
     when = notams.fetched_at(airports.icao(leg.dest)) if notams.provider() == "nms" else None
     if when and rep.get("notam_status") == "ok":
         lines.append(f"  (NOTAMs pulled {datetime.fromtimestamp(when, timezone.utc):%H%MZ})")

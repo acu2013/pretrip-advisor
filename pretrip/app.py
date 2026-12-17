@@ -187,9 +187,13 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   {{ mc.reasons|join(', ') }}{% endif %}</div><pre>{{ r.metar }}</pre>{% endif %}
   {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
   <pre>{{ r.taf_raw }}</pre>{% endif %}
-  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not r.notams %}none flagged{% endif %}</div>
-  {% for n in r.notams or [] %}<pre{% if n.severity == 'info' %} class="info"{% endif %}>{% if n.severity == 'info' %}info {% endif %}[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
-  {% if r.notams_all is not none %}<details><summary class="note">All {{ r.notams_all|length }} {{ l.dest }} NOTAMs in effect around ETA ({{ r.notams_total }} on file; the ones above match a category)</summary>
+  {% set flagged = (r.notams or [])|selectattr('severity', 'equalto', 'alert')|list %}
+  {% set info = (r.notams or [])|selectattr('severity', 'equalto', 'info')|list %}
+  <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}</div>
+  {% for n in flagged %}<pre>[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}
+  {% if info %}<details><summary class="note">{{ info|length }} info NOTAM{{ 's' if info|length != 1 }} for {{ l.dest }} (not flagged)</summary>
+  {% for n in info %}<pre class="info">[{{ n.categories|join(', ') }}] {{ n.text }}</pre>{% endfor %}</details>{% endif %}
+  {% if r.notams_all is not none %}<details><summary class="note">All {{ r.notams_all|length }} {{ l.dest }} NOTAMs in effect around ETA ({{ r.notams_total }} on file)</summary>
   {% for n in r.notams_all %}<pre>{{ n.number }} {{ n.text }}</pre>{% endfor %}</details>{% endif %}
   {% if r.takeoff and r.takeoff.notams_all is defined %}<details><summary class="note">All {{ r.takeoff.notams_all|length }} {{ l.origin }} NOTAMs in effect around departure</summary>
   {% for n in r.takeoff.notams_all %}<pre>{{ n.number }} {{ n.text }}</pre>{% endfor %}</details>{% endif %}
