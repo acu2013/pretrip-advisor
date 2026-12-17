@@ -360,10 +360,12 @@ alerts:
   send: always
   include_deadheads: false
 
-# Approaches used for Exemption 10332, per destination (3-letter code).
-# Fill these in from your charts for the airports you fly. An airport not
-# listed here is treated as having no approach data, and the exemption is
-# not applied there.
+# Approaches used for Exemption 10332, the takeoff alternate and the
+# Canadian rule, per airport (3-letter code). Easier: edit them on the web
+# page (Approaches and minimums), which saves to data/approaches.json.
+# Anything listed here is copied into that table once; after that the
+# page's copy wins and deletions on the page stick. An airport with no
+# approaches gets no exemption and default takeoff minimums.
 #   type:   "CAT I" or "CAT II/III"
 #   runway: lets the app match ILS outage / runway closure NOTAMs
 #   da_ft and rvr_ft (or vis_sm): CAT I minimums
