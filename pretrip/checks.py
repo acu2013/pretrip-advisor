@@ -13,13 +13,16 @@ def check_leg(leg, cfg):
            "notams": None, "atc": {}, "flags": [], "taf_raw": None, "metar_check": None,
            "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off",
            "notams_all": None, "notams_hidden": {}, "notams_total": None, "origin_notams_all": None,
-           "notams_pulled": None, "notam_retry_at": None}
+           "notams_pulled": None, "notam_retry_at": None, "taf_segments": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
         rep["taf_raw"] = taf.get("rawTAF") if taf else None
         rep["taf"] = taf
         rep["weather"] = weather.evaluate_taf(taf, leg.arr, cfg["weather"])
+        if (cfg["weather"].get("taf_highlight") or {}).get("enabled", True) \
+                and not rep["weather"].get("beyond_taf"):
+            rep["taf_segments"] = weather.taf_segments(rep["taf_raw"], rep["weather"].get("periods"))
         metar = weather.fetch_metar(dest_icao)
         rep["metar"] = weather.metar_summary(metar)
         rep["metar_check"] = weather.evaluate_metar(metar, cfg["weather"])

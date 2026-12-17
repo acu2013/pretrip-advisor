@@ -37,6 +37,18 @@ weather:
   # becomes the headline status (and the page says so). Further out, a worse
   # METAR is shown as a note only.
   metar_in_headline_within_minutes: 180
+  # On the page, TAF groups that overlap the ETA window are colored by what
+  # that group alone gives under the 1-2-3 values above (TEMPO/PROB per the
+  # tempo/prob settings; thunderstorms = alternate). Each also gets a text
+  # tag (OK / NEAR / ALT), so color is never the only cue. Groups outside
+  # the window are greyed. Colors are any CSS color; for a blue/orange
+  # palette try ok: "#cfe3fa", near: "#ffd8a8", alt: "#e8a0c8".
+  taf_highlight:
+    enabled: true
+    colors:
+      ok: "#cdeccd"
+      near: "#ffe9a8"
+      alt: "#f5c2c2"
 
   # Ops spec: thunderstorms forecast or reported = alternate required.
   # Checked in TAF groups overlapping the ETA window (TEMPO and PROB too),

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask, redirect, render_template_string, request
 
 from . import airports, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
-from . import notam_store
+from . import notam_store, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
@@ -105,6 +105,7 @@ pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem}
 .warn{color:#a40000}.note{font-size:.85rem;color:#555}
 pre.closed{color:#c00000;font-weight:700;background:#fde8e8}
 .prio{font-size:.8rem;font-weight:600;color:#444;margin:.5rem 0 0;text-transform:uppercase;letter-spacing:.03em}
+pre.taf{background:#fafafa}.tafp{display:inline-block;padding:0 .2rem;border-radius:3px}.tafo{color:#888}
 table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th{border-bottom:1px solid #ddd;padding:.2rem .4rem;text-align:left}
 </style></head><body>
 <h1>Pre-trip advisor</h1>
@@ -206,7 +207,10 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   <span class="badge {{ {'OK':'OK','NEAR MINIMUMS':'NEAR','ALTERNATE REQUIRED':'ALT','NO ALTERNATE (EXEMPTION 10332)':'EXM'}.get(mc.status,'UNK') }}">{{ mc.status }}</span>
   {{ mc.reasons|join(', ') }}{% endif %}</div><pre>{{ r.metar }}</pre>{% endif %}
   {% if r.taf_raw %}<div class="note">{% if w and w.beyond_taf %}Latest TAF (ends before your ETA, for reference only){% else %}TAF{% endif %}</div>
-  <pre>{{ r.taf_raw }}</pre>{% endif %}
+  {% if r.taf_segments %}<pre class="taf">{% for sg in r.taf_segments %}{% set p = sg.period %}{% if p and p.in_window and p.status %}{% set k = taf_key[p.status] %}<span class="tafp" style="background:{{ taf_colors[k] }}" title="{{ p.label }} {{ p.from.strftime('%d%H%MZ') }}-{{ p.to.strftime('%d%H%MZ') }}: {{ p.status }}{% if p.why %} ({{ p.why|join(', ') }}){% endif %}{% if not p.counted %}, not counted (config){% endif %}"><b>{{ taf_tag[k] }}</b> {{ sg.text }}{% if not p.counted %} <i>(not counted)</i>{% endif %}</span>{% elif p %}<span class="tafo">       {{ sg.text }}</span>{% else %}<span class="tafo">       {{ sg.text }}</span>{% endif %}
+{% endfor %}</pre>
+  <div class="note">Shaded: groups in the ETA window, each by its own values (1-2-3 rule). Grey: outside the window.</div>
+  {% else %}<pre>{{ r.taf_raw }}</pre>{% endif %}{% endif %}
   {% set flagged = (r.notams or [])|selectattr('severity', 'equalto', 'alert')|list %}
   {% set info = (r.notams or [])|selectattr('severity', 'equalto', 'info')|list %}
   <div>NOTAMs {{ l.dest }}: {% if r.notam_status == 'unavailable' %}<span class="warn">NOTAMs unavailable</span>{% elif r.notam_status == 'pending' %}<span class="WARN">not pulled yet, waiting for the rate limit (see top of page)</span>{% elif r.notams is none %}not checked (no NOTAM API set up){% elif not flagged %}none flagged{% endif %}{% if r.notams_pulled %} <span class="note">(pulled {{ ago(r.notams_pulled) }} ago)</span>{% endif %}</div>
@@ -226,6 +230,7 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
   <div class="note">More than {{ hours }} h out, so no TAF yet. <a href="/?all=1">Check anyway</a></div>
 {% endif %}
 </div>{% endfor %}
+<footer class="note" style="margin-top:2rem;border-top:1px solid #ddd;padding-top:.4rem">Pre-trip advisor version {{ version }}</footer>
 </body></html>"""
 
 
@@ -263,12 +268,25 @@ def index():
         items.append({"leg": leg, "rep": rep})
     refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
     return render_template_string(PAGE, items=items, **approach_context(c), refreshed=refreshed, error=state["error"],
-                                  notam_info=notam_info(), ago=_ago,
+                                  notam_info=notam_info(), ago=_ago, **taf_context(c), version=version.get(),
                                   pending=[p[1:] if len(p) == 4 and p[0] in "KP" else p for p in pending],
                                   pending_seconds=pending_seconds(pending),
                                   pending_wait=notam_store.fmt_wait(pending_seconds(pending)),
                                   days=c["schedule"]["days_ahead"], hours=CHECK_HOURS,
                                   form_error=request.args.get("form_error"))
+
+
+TAF_COLORS = {"ok": "#cdeccd", "near": "#ffe9a8", "alt": "#f5c2c2"}
+
+
+def taf_context(c):
+    """Colors and text tags for the TAF groups in the ETA window."""
+    colors = dict(TAF_COLORS)
+    colors.update({k: str(v) for k, v in ((c.get("weather") or {}).get("taf_highlight") or {})
+                   .get("colors", {}).items() if k in TAF_COLORS and v})
+    return {"taf_colors": colors,
+            "taf_key": {"OK": "ok", "NEAR MINIMUMS": "near", "ALTERNATE REQUIRED": "alt"},
+            "taf_tag": {"ok": "\u2713 OK  ", "near": "\u25b2 NEAR", "alt": "\u2716 ALT "}}
 
 
 def pending_seconds(pending):
@@ -389,6 +407,7 @@ def test_alert():
 
 
 def main():
+    log.info("pre-trip advisor version %s", version.get())
     threading.Thread(target=loop, daemon=True).start()
     from waitress import serve
     serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
