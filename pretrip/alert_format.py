@@ -15,6 +15,13 @@ Default order (Andy's layout):
   departure_notams        flagged NOTAMs, one line each
 A "blank" entry in the list adds an empty line there (repeats and a
 blank at the top or bottom are dropped).
+
+Markdown (alerts.message.markdown, ntfy only): the TAF window line is
+labelled with a bold italic "TAF:" instead of "TAF (ETA window):" /
+"TAF (dep window):", and the message is sent with ntfy's Markdown header.
+Everything else is escaped so NOTAM/METAR text shows as typed, each line
+ends in a hard break and empty lines hold a no-break space (ntfy's web app
+would otherwise run the lines together and drop the empty ones).
 Problems (weather/NOTAMs/ATC unavailable) and the footer always follow,
 after an empty line when the layout uses blanks.
 """
@@ -46,6 +53,10 @@ DEFAULTS = {
     # Optional ntfy tags by headline status, e.g. {alternate_required: "rotating_light"}
     # (tag names that are emoji shortcodes show as emoji). Empty = no tags.
     "tags": {},
+    # Send as Markdown (ntfy only): the TAF window label shows as bold
+    # italic "TAF:". Rendered by ntfy's Android and web apps; the iPhone
+    # app shows the raw asterisks, so turn this off there.
+    "markdown": True,
 }
 CLOSED_MARK = "\u26d4 CLOSED "
 
@@ -56,6 +67,38 @@ def settings(cfg):
     for k in ("priority", "tags"):
         m[k] = dict(DEFAULTS[k], **(((cfg or {}).get("message") or {}).get(k) or {}))
     return m
+
+
+# Characters Markdown could act on anywhere in a line, and at its start
+# (headings, lists, quotes); escaped so text shows as typed.
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>&~|])")
+_MD_LINE_START = re.compile(r"^(\s*)([#+=-]|\d+(?=[.)]))")
+# Placeholder for the bold italic label, swapped in after escaping.
+WINDOW_LABEL = "\x00TAF\x00"
+
+
+def use_markdown(cfg):
+    """Markdown only for ntfy (Telegram gets plain text)."""
+    return bool(settings(cfg).get("markdown")) and (cfg or {}).get("channel") == "ntfy"
+
+
+def _md(text):
+    """Plain text to Markdown that shows the same lines."""
+    out = []
+    for ln in text.split("\n"):
+        if not ln.strip():
+            out.append("\u00a0")   # an empty line that survives Markdown
+            continue
+        ln = _MD_SPECIAL.sub(r"\\\1", ln)
+        ln = _MD_LINE_START.sub(lambda g: g[1] + g[2] + "\\" if g[2][0].isdigit()
+                                else g[1] + "\\" + g[2], ln)
+        ln = ln.replace(WINDOW_LABEL, "***TAF:***")
+        out.append(ln)
+    return "  \n".join(out)   # two trailing spaces: a hard line break
+
+
+def _plain(text):
+    return text.replace(WINDOW_LABEL, "")
 
 
 def _cut(text, n):
@@ -171,6 +214,12 @@ def _taf_window(raw, periods):
     return " / ".join(s["text"] for s in segs if s["period"] and s["period"].get("in_window"))
 
 
+def _label(m, which):
+    """'TAF (ETA window):' in plain text; a placeholder that becomes bold
+    italic 'TAF:' in Markdown."""
+    return WINDOW_LABEL if m.get("_md") else f"TAF ({which} window):"
+
+
 def _dest_wx(rep, m):
     leg = rep["leg"]
     out = [f"{leg.dest} Weather:"]
@@ -184,7 +233,7 @@ def _dest_wx(rep, m):
     else:
         groups = _taf_window(rep["taf_raw"], w.get("periods"))
         if groups:
-            out.append(f" TAF (ETA window): {groups}")
+            out.append(f" {_label(m, 'ETA')} {groups}")
         else:  # couldn't split the TAF: say why it matters instead
             out += [f" TAF: {_cut(r, 120)}" for r in w.get("reasons") or []] or [" TAF: OK in ETA window"]
         if any(t.startswith("TAF remarks") for t in w.get("ts") or []):
@@ -204,7 +253,7 @@ def _dep_wx(rep, m):
         out.append(f" {t['metar']}")
     groups = _taf_window(t.get("taf_raw"), t.get("taf_periods"))
     if groups:
-        out.append(f" TAF (dep window): {groups}")
+        out.append(f" {_label(m, 'dep')} {groups}")
     elif not t.get("taf_raw"):
         out.append(" TAF: none")
     return out
@@ -270,6 +319,7 @@ LINES = {
 def body(rep, cfg=None):
     """The alert text. cfg is the `alerts` section of config.yaml."""
     m = settings(cfg)
+    m["_md"] = use_markdown(cfg)
     leg = rep["leg"]
     parts = []   # each: list of lines, or a NotamSection
     for name in m["lines"] or DEFAULT_LINES:
@@ -301,7 +351,8 @@ def body(rep, cfg=None):
             lines.pop()
         if tail and spaced and lines:
             lines.append("")
-        return "\n".join(lines + tail)
+        text = "\n".join(lines + tail)
+        return _md(text) if m["_md"] else _plain(text)
 
     text, limit = render(), int(m["max_bytes"])
     sections = [p for p in parts if isinstance(p, NotamSection)]
@@ -314,7 +365,8 @@ def body(rep, cfg=None):
         text = render()
     if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
         cut = text.encode("utf-8")[:limit - 30].decode("utf-8", "ignore")
-        text = cut.rsplit("\n", 1)[0] + "\n(truncated, see page)"
+        end = "  \n\\(truncated, see page\\)" if m["_md"] else "\n(truncated, see page)"
+        text = cut.rsplit("\n", 1)[0] + end
     return text
 
 
@@ -357,3 +409,8 @@ def ntfy_extras(rep, cfg=None):
     m = settings(cfg)
     st = status(rep)
     return m["priority"].get(st) or None, m["tags"].get(st) or None
+
+
+def is_markdown(cfg=None):
+    """Whether body() wrote Markdown, so the ntfy Markdown header goes along."""
+    return use_markdown(cfg)

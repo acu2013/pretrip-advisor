@@ -89,7 +89,8 @@ def loop():
                     if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
                         prio, tags = alert_format.ntfy_extras(rep, a)
                         alerts.send(alert_format.title(rep), checks.alert_text(rep, a), a,
-                                    priority=prio, tags=tags)
+                                    priority=prio, tags=tags,
+                                    markdown=alert_format.is_markdown(a))
                         log.info("alert sent for %s", leg.key)
                     sent.add(leg.key)
         except Exception as e:  # never log the feed URL

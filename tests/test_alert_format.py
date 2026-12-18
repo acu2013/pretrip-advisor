@@ -69,8 +69,13 @@ def rep(monkeypatch):
     return checks.check_leg(leg, config.load())
 
 
-def test_sample_alert_line_order(rep):
+def plain_cfg():
     cfg = config.load()["alerts"]
+    return dict(cfg, message=dict(cfg.get("message") or {}, markdown=False))
+
+
+def test_sample_alert_line_order(rep):
+    cfg = plain_cfg()
     text = checks.alert_text(rep, cfg)
     print(alert_format.title(rep) + "\n" + text)  # pytest -s shows the sample
     # Groups separated by one empty line each (blank entries in config).
@@ -178,3 +183,36 @@ def test_dest_y_reason_prefers_the_cause():
            "atc": {}, "errors": []}
     assert checks.alert_text(rep, {"message": {"lines": ["destination_alternate"], "footer": ""}}) == \
         "Destination Alternate Required: Y (Canadian rule: alternate required)"
+
+
+def test_markdown_window_label(rep):
+    """Markdown on (ntfy): bold italic TAF: label, rest shows as typed."""
+    from markdown_it import MarkdownIt
+    cfg = config.load()["alerts"]
+    assert cfg["message"]["markdown"] is True and alert_format.is_markdown(cfg)
+    text = checks.alert_text(rep, cfg)
+    assert "window" not in text
+    assert " ***TAF:*** TAF KRSW" in text and " ***TAF:*** TAF KATL" in text
+    html = MarkdownIt("commonmark").render(text)
+    assert "<em><strong>TAF:</strong></em> TAF KRSW" in html
+    # One paragraph, every line kept (hard breaks), blank lines kept.
+    assert html.count("<p>") == 1 and "<ul>" not in html and "<h1>" not in html
+    plain = checks.alert_text(rep, plain_cfg())
+    assert html.count("<br />") == plain.count("\n")
+    # Emphasis only on the labels; NOTAM/METAR text shows as typed.
+    assert html.count("<strong>") == 2
+    assert "\u26d4 CLOSED [runway closure] !RSW 12/001 RSW RWY 06/24 CLSD" in html
+
+
+def test_markdown_escapes_text(rep):
+    from markdown_it import MarkdownIt
+    rep = dict(rep, notams=[{"severity": "alert", "categories": ["runway"], "closure": False,
+                             "text": "RWY 09 *TEST* __X__ <b>1</b> [a](b)"}], notams_hidden={})
+    html = MarkdownIt("commonmark").render(checks.alert_text(rep, config.load()["alerts"]))
+    assert "*TEST* __X__ &lt;b&gt;1&lt;/b&gt; [a](b)" in html
+
+
+def test_markdown_off_for_telegram_and_switch():
+    cfg = config.load()["alerts"]
+    assert not alert_format.is_markdown(dict(cfg, channel="telegram"))
+    assert not alert_format.is_markdown(dict(cfg, message={"markdown": False}))
