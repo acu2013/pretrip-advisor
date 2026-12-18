@@ -9,18 +9,18 @@ import requests
 log = logging.getLogger(__name__)
 
 
-def send(title, body, cfg, priority=None, tags=None):
+def send(title, body, cfg, priority=None, tags=None, markdown=False):
     """Send one alert. Errors are reworded so the topic/token never reach logs.
-    priority/tags are ntfy headers (ignored for Telegram)."""
+    priority/tags/markdown are ntfy headers (ignored for Telegram)."""
     try:
-        _send(title, body, cfg, priority, tags)
+        _send(title, body, cfg, priority, tags, markdown)
     except requests.RequestException as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
         raise RuntimeError(f"Alert send failed ({type(e).__name__}"
                            f"{', HTTP ' + str(status) if status else ''})") from None
 
 
-def _send(title, body, cfg, priority=None, tags=None):
+def _send(title, body, cfg, priority=None, tags=None, markdown=False):
     channel = cfg.get("channel", "none")
     if channel == "ntfy":
         topic = os.environ.get("NTFY_TOPIC")
@@ -33,6 +33,8 @@ def _send(title, body, cfg, priority=None, tags=None):
             headers["Priority"] = str(priority)
         if tags:
             headers["Tags"] = str(tags)
+        if markdown:
+            headers["Markdown"] = "yes"
         token = os.environ.get("NTFY_TOKEN")
         if token:
             headers["Authorization"] = f"Bearer {token}"

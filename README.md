@@ -189,7 +189,7 @@ Significant Destination NOTAMs: Y (1)
 
 RSW Weather:
  METAR KRSW 172053Z 09008KT 10SM SCT040 24/18 A3001
- TAF (ETA window): TAF KRSW 171720Z 1718/1824 09008KT P6SM SCT040 / FM172300 08005KT 2SM BR OVC006
+ TAF: TAF KRSW 171720Z 1718/1824 09008KT P6SM SCT040 / FM172300 08005KT 2SM BR OVC006
 
 RSW NOTAMs:
  ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 06/24 CLSD
@@ -197,7 +197,7 @@ RSW NOTAMs:
 
 ATL Weather:
  METAR KATL 172052Z 27010KT 10SM BKN050 12/02 A3010
- TAF (dep window): TAF KATL 171720Z 1718/1824 27010KT P6SM BKN050
+ TAF: TAF KATL 171720Z 1718/1824 27010KT P6SM BKN050
 
 ATL NOTAMs: none flagged
 
@@ -207,7 +207,12 @@ Planning aid only. Verify with official sources.
 - Groups are separated by empty lines: `blank` entries in
   `alerts.message.lines`. Remove them for a compact message, or move them.
 - Weather lines show the current METAR and only the TAF groups that touch
-  the ETA window (destination) or the departure window (departure).
+  the ETA window (destination) or the departure window (departure). The
+  window line's "TAF:" label is bold italic: ntfy gets the message as
+  Markdown (`alerts.message.markdown: true`, the default). ntfy's Android
+  and web apps render it; the iPhone app shows the raw `***` and `\`
+  escapes, so set `markdown: false` there. With it off (or on Telegram) the
+  label reads `TAF (ETA window):` / `TAF (dep window):` in plain text.
 - NOTAMs are the flagged ones in priority order, one line each, cut to
   `notam_chars`. Past `max_notams_per_airport`, or when the message would
   go over ntfy's 4096-byte limit (`max_bytes`), the rest become

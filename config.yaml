@@ -479,6 +479,11 @@ alerts:
     # Optional ntfy tags by headline status, e.g. {alternate_required: warning}.
     # Tag names that are emoji shortcodes show as emoji in the app. Off by default.
     tags: {}
+    # Markdown (ntfy only): the TAF window line is labelled with a bold
+    # italic "TAF:" instead of "TAF (ETA window):" / "TAF (dep window):".
+    # Shows in ntfy's Android and web apps; the iPhone app shows raw
+    # asterisks, so set false there (plain text keeps the old labels).
+    markdown: true
 
 # Approaches used for Exemption 10332, the takeoff alternate and the
 # Canadian rule, per airport (3-letter code). Easier: edit them on the web
