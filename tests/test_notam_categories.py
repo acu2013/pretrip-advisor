@@ -222,6 +222,40 @@ def test_den_pikes_not_flagged_with_config_missing_equipped():
     assert cats(DEN_PIKES, cfg) == []
 
 
+# Andy's SAN NOTAM (2026-12-21): JULIAN transition NA except RNAV/GPS, and
+# the VOR radial that's unusable is why. We always have RNAV with GPS.
+SAN_BORDER = ("SID SAN DIEGO INTL, SAN DIEGO, CA.\nBORDER SEVEN DEPARTURE...\n"
+              "JULIAN TRANSITION NA EXCEPT FOR ACFT EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS.\n"
+              "JLI VOR R-182 UNUSABLE. 2608201527-2808201526EST")
+
+
+@pytest.mark.parametrize("text", [SAN_BORDER, " ".join(SAN_BORDER.split())])
+def test_san_border_sid_not_flagged(text):
+    assert cats(text) == []
+
+
+def test_san_border_not_flagged_with_config_missing_equipped():
+    cfg = {k: v for k, v in CFG.items() if k != "equipped"}
+    assert cats(SAN_BORDER, cfg) == []
+
+
+@pytest.mark.parametrize("text", [
+    # No RNAV exception: an unusable VOR on a SID still counts.
+    "SID SAN DIEGO INTL. BORDER SEVEN DEPARTURE... JLI VOR R-182 UNUSABLE.",
+    # The exception covers one transition; another is NA outright.
+    "SID SAN DIEGO INTL. BORDER SEVEN DEPARTURE... JULIAN TRANSITION NA EXCEPT FOR ACFT "
+    "EQUIPPED WITH SUITABLE RNAV SYSTEM WITH GPS. IMPERIAL TRANSITION NA.",
+])
+def test_san_border_variants_still_flagged(text):
+    assert "sid_star" in cats(text)
+
+
+def test_navaid_out_kept_when_exception_is_other_equipment():
+    text = ("SID SAN DIEGO INTL. BORDER SEVEN DEPARTURE... JULIAN TRANSITION NA EXCEPT FOR "
+            "ACFT EQUIPPED WITH ADF. JLI VOR R-182 UNUSABLE.")
+    assert "sid_star" in cats(text)
+
+
 def test_equipped_exception_stops_at_comma():
     """Only the equipment list is dropped, so a non-excepted NA after a
     comma is still seen."""

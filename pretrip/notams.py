@@ -529,6 +529,19 @@ EXCEPT_EQUIPPED_RE = re.compile(
     r"\b(?:PROCEDURE|PROC|APCH|APPROACH)?\s*(?:NA|N/A|NOT AUTHORIZED)\s+EXCEPT\s+(?:FOR\s+)?"
     r"(?:ACFT|AIRCRAFT)\s+(?:EQUIPPED|EQPD|EQUIPED)\s+WITH\s+([^.,\n]*)")
 
+# A SID/STAR NOTAM: starts with STAR/SID/DP/ODP or names
+# "<NAME> <NUMBER> ARRIVAL/DEPARTURE" (same test as the sid_star category).
+SID_STAR_RE = re.compile(
+    r"(?m)^\W*(STAR|SID|DP|ODP)\b"
+    r"|\b[A-Z0-9]+\s+(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+"
+    r"(\(RNAV\)\s+)?(ARRIVAL|DEPARTURE)\b")
+
+# A ground navaid (optionally a radial or sector of it) out or unusable,
+# up to the next comma, period or line end.
+SID_STAR_NAVAID_OUT_RE = re.compile(
+    r"\b(?:[A-Z0-9]{2,5}\s+)?(?:VOR/DME|VORTAC|VOR|DME|NDB|TACAN)\b[^.,\n]*?"
+    r"\b(?:UNUSABLE|U/S|OTS|OUT OF SERVICE|UNSERVICEABLE|NOT AVBL|UNAVBL|DECOMMISSIONED)\b")
+
 # Used when config.yaml has no notams.equipped (an older copy). The
 # aircraft always have a radio altimeter and GPS/RNAV.
 DEFAULT_EQUIPPED = [r"RADIO\s+AL\w*METER", r"RADAR\s+AL\w*METER", r"\bGPS\b",
@@ -542,9 +555,21 @@ def strip_equipped(text, equipped):
     if not equipped:
         return text
 
+    stripped = []
+
     def repl(m):
-        return " " if any(p.search(m.group(1)) for p in equipped) else m.group(0)
-    return EXCEPT_EQUIPPED_RE.sub(repl, text)
+        if any(p.search(m.group(1)) for p in equipped):
+            stripped.append(m)
+            return " "
+        return m.group(0)
+    text = EXCEPT_EQUIPPED_RE.sub(repl, text)
+    # In a SID/STAR NOTAM whose NA is waived for RNAV/GPS aircraft, the
+    # navaid outages listed with it ("JLI VOR R-182 UNUSABLE", "ALS VORTAC
+    # OUT OF SERVICE") are the reason for the NA: we fly it on RNAV, so
+    # they don't make the procedure unusable either.
+    if stripped and SID_STAR_RE.search(text):
+        text = SID_STAR_NAVAID_OUT_RE.sub(" ", text)
+    return text
 
 
 # Used when config.yaml has no notams.ignore (an older copy): VTOL-only
