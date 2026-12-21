@@ -521,12 +521,14 @@ def categories(cfg):
     return out
 
 
-# "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER": the part
+# "PROCEDURE NA EXCEPT FOR ACFT EQUIPPED WITH RADIO ALTIMETER" (or "DME
+# REQUIRED EXCEPT FOR ACFT EQUIPPED WITH ..."): the part
 # after WITH, up to the next comma, period or line end, is checked against
 # notams.equipped in config.yaml. Stopping at a comma keeps a second item
 # ("..., ALS VORTAC OUT OF SERVICE") in the text.
 EXCEPT_EQUIPPED_RE = re.compile(
-    r"\b(?:PROCEDURE|PROC|APCH|APPROACH)?\s*(?:NA|N/A|NOT AUTHORIZED)\s+EXCEPT\s+(?:FOR\s+)?"
+    r"\b(?:PROCEDURE|PROC|APCH|APPROACH)?\s*(?:NA|N/A|NOT AUTHORIZED|(?:[A-Z/]+\s+)?(?:REQUIRED|REQD|RQRD))"
+    r"\s+EXCEPT\s+(?:FOR\s+)?"
     r"(?:ACFT|AIRCRAFT)\s+(?:EQUIPPED|EQPD|EQUIPED)\s+WITH\s+([^.,\n]*)")
 
 # A SID/STAR NOTAM: starts with STAR/SID/DP/ODP or names
