@@ -256,6 +256,25 @@ def test_navaid_out_kept_when_exception_is_other_equipment():
     assert "sid_star" in cats(text)
 
 
+# Andy's ANC NOTAM (2026-12-21): DME required except RNAV/GPS, and the VOR
+# sector that's unusable is why.
+ANC_TURNAGAIN = ("SID TED STEVENS ANCHORAGE INTL, ANCHORAGE, AK.\nTURNAGAIN EIGHT DEPARTURE...\n"
+                 "DEPARTURE PROCEDURE DME REQUIRED EXCEPT FOR ACFT EQUIPPED WITH SUITABLE RNAV "
+                 "SYSTEM WITH GPS.\nENA VOR 348-015 BEYOND 20NM UNUSABLE ALL ALTITUDES.\n"
+                 "2508061858-2708081857EST")
+
+
+@pytest.mark.parametrize("text", [ANC_TURNAGAIN, " ".join(ANC_TURNAGAIN.split())])
+def test_anc_turnagain_sid_not_flagged(text):
+    assert cats(text) == []
+
+
+def test_anc_turnagain_vor_out_without_exception_still_flagged():
+    text = ("SID TED STEVENS ANCHORAGE INTL. TURNAGAIN EIGHT DEPARTURE... "
+            "ENA VOR 348-015 BEYOND 20NM UNUSABLE ALL ALTITUDES.")
+    assert "sid_star" in cats(text)
+
+
 def test_equipped_exception_stops_at_comma():
     """Only the equipment list is dropped, so a non-excepted NA after a
     comma is still seen."""
