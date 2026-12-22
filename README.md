@@ -19,6 +19,9 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
   delays, closures) at both airports, from the FAA NAS Status feed. This is
   the current picture, not a forecast.
 
+- **D-ATIS** (supplemental) for both airports: letter, time, runways
+  and approaches in use, and the full text. See [D-ATIS](#d-atis).
+
 About an hour before each departure it sends an alert (and a follow-up if the
 departure time moves by more than 10 minutes) through
 [ntfy](https://ntfy.sh) or a Telegram bot.
@@ -561,6 +564,54 @@ PDFs plus an index of chart names. Minimums are only printed on the charts,
 and your company charts can differ from FAA charts anyway. The chart index
 could later be used to list which ILS and CAT II/III approaches exist at an
 airport, but the minimums would still come from you.
+
+## D-ATIS
+
+From [atis.info](https://atis.info), a third-party service that needs no key
+or setup. It says of itself: "Do not use for real world flight planning or
+navigation." **Supplemental only**: never the sole source, confirm on
+frequency. Turn it off with `atis: enabled: false` in `config.yaml`.
+
+About 75 larger US airports have D-ATIS there; Canadian ones do not. To see
+what the app gets and reads out of it, run `python -m pretrip.datis KATL` in
+the container console.
+
+For legs departing within `atis.within_hours` (12) the page shows, for both
+airports, the letter, time, landing and departing runways, approaches in use
+and the full text. Airports with separate arrival and departure ATIS use the
+one that fits. The alert gets one line under each airport's weather, such as
+`ATIS B 1656Z, Current at 1710Z (supplemental): landing 27L (ILS), 32` (turn off with `atis.in_alert`).
+
+- **It never holds or changes an alert.** No D-ATIS at the airport, a
+  timeout or a rate limit leaves the line out of the alert and puts a short
+  note on the page. ATIS adds no flags, and the alternate, takeoff alternate
+  and NOTAM checks don't use it. A changed ATIS isn't a "significant change".
+- **Runways are read from the text by pattern**, and wording varies, so they
+  can be missed or wrong. Sentences about closures, outages, hold short and
+  the like are skipped. Anything not found shows as "not recognized"; the full
+  text is always on the page. Tweak the patterns under `atis: patterns:`.
+- **Status**: each ATIS is marked by its own time (Zulu) against the clock.
+  - **Current**: issued since the last :50, mid-hour updates included. The
+    next hour's ATIS usually comes out from :50 to :00.
+  - **Update pending**: it is between :50 and :00 and this is still last
+    hour's ATIS. Also used past :00 while the ATIS is no more than an hour old
+    (a 1345Z update at 1405Z).
+  - **Expired**: it is past :00 and the ATIS is more than an hour old. Common
+    overnight, when a tower is closed.
+
+  The cutoffs are `new_hour_minute` (50) and `expired_minute` (0). The alert
+  gives the status with the time it was checked, because a locked alert goes
+  out about 10 minutes later. The status is information only, like the rest.
+- **Requests**: an airport is asked again after `cache_minutes` (10), or
+  `recheck_minutes` (2) while its ATIS isn't current. The app
+  stays under 20 requests a minute and 1000 a day, waits as long as the
+  service asks after HTTP 429, and stops asking for a while after an outage.
+  Answers are kept in memory only, at most 24 hours.
+- **Other services** can be added as a class in `pretrip/datis.py`
+  (`PROVIDERS`) and chosen with `atis: provider:`.
+- **For later use in code**: `check_leg()` returns
+  `rep["atis"]["destination"]["runways"]` (and `["departure"]`) as
+  `{"arrivals": ["27L"], "departures": ["4R"], "approaches": [{"runway": "27L", "types": ["ILS"]}]}`.
 
 ## Test flights
 

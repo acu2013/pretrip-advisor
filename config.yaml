@@ -446,6 +446,38 @@ atc:
     - 'NON[ -]?SKED'
     - 'TRANSIENT GA'
 
+atis:
+  # D-ATIS (current broadcast) for both airports from a third-party
+  # service. For information only: it changes no alternate or NOTAM result
+  # and never holds an alert. This block is optional, these are the defaults.
+  enabled: true
+  provider: atisinfo           # atis.info, no key needed (the only one so far)
+  in_alert: true               # one ATIS line under each airport's weather
+  within_hours: 12             # only for legs departing sooner than this
+  cache_minutes: 10            # ask again for an airport after this long
+  no_datis_minutes: 60         # same, for an airport that had no D-ATIS
+  keep_on_failure_minutes: 90  # if asking fails, show the last copy this long
+  # Status of each ATIS, by its own time and the clock (Zulu minutes):
+  #   Current         issued since the last :50 (mid-hour updates too)
+  #   Update pending  :50 to :00 with last hour's ATIS, or past :00 with one
+  #                   that is still no more than an hour old
+  #   Expired         past :00 with an ATIS more than an hour old
+  new_hour_minute: 50          # the next hour's ATIS is expected from here
+  expired_minute: 0            # and last hour's is expired from here
+  recheck_minutes: 2           # ask again this soon while it isn't current
+  timeout_seconds: 5
+  # How runways and approaches are found in the text (regular expressions,
+  # upper case). Set only the ones you want to change; the defaults are at
+  # the top of pretrip/atis_parse.py. A runway goes with the arrival or
+  # departure word before it, and sentences matching `exclude` are skipped.
+  # `approaches` entries are added to the default names; "" removes one.
+  # patterns:
+  #   arrival: '\b(ARRIVALS?|ARRS?|LANDING|LNDG|APCHS?)\b'
+  #   departure: '\b(DEPARTURES?|DEPARTING|DEPS?|DEPG)\b'
+  #   both: '\b(IN USE|ACTIVE)\b'
+  #   exclude: '\b(CLSD|OTS|U/S|HOLD SHORT)\b'
+  #   approaches: {PRM: '\bPRM\b'}
+
 alerts:
   enabled: true
   lead_time_minutes: 60        # alert this long before scheduled departure

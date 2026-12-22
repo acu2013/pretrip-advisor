@@ -17,5 +17,13 @@ def _isolated_notam_state(tmp_path, monkeypatch):
     from pretrip import notam_store
     notam_store.cache.clear()
     notam_store.configure(None, notam_store.DEFAULT_BASE)
+    # No test asks the real D-ATIS service.
+    from pretrip import datis
+
+    def offline(*a):
+        raise datis.requests.ConnectionError("no network in tests")
+    monkeypatch.setattr(datis, "_get", offline)
+    datis.clear()
     yield
+    datis.clear()
     notam_store.cache.clear()
