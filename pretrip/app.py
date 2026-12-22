@@ -101,7 +101,7 @@ def alert_tick(c, track):
     now = utcnow()
     legs = track.match(upcoming(c, now), now)
     plans = [(leg, track.plan(leg, a, now)) for leg in legs]
-    checks_due = {id(leg): p for leg, p in plans if p and p[0] != tracker.SEND}
+    checks_due = {id(leg): p for leg, p in plans if p and p[0] not in (tracker.SEND, tracker.WATCH)}
     nap, waiting = 60, set()
     if notams.provider() == "nms":
         def timing(leg):
@@ -112,7 +112,8 @@ def alert_tick(c, track):
             return p[1].timestamp(), fresh.timestamp() if fresh else 0.0
         nap, waiting = prefetch.tick(legs, c, timing)
     hold = timedelta(minutes=float(notam_store.settings()["alert_wait_minutes"]))
-    for leg, p in plans:
+    # Alerts first: watching another leg must not hold them up.
+    for leg, p in sorted(plans, key=lambda x: bool(x[1]) and x[1][0] == tracker.WATCH):
         try:
             _handle(leg, p, c, track, leg.key in waiting, hold)
         except Exception as e:  # one leg's failure must not stop the others
@@ -126,6 +127,8 @@ def _handle(leg, p, c, track, waiting, hold):
     if not p or now < p[1]:
         return
     a, action = c["alerts"], p[0]
+    if action == tracker.WATCH:
+        return _look(leg, c, track, now)
     if action != tracker.SEND:
         # The latest time this check can wait for its data.
         alert_at = leg.dep - tracker.settings(a)["lead"] if action == tracker.SNAPSHOT else p[1]
@@ -146,6 +149,19 @@ def _handle(leg, p, c, track, waiting, hold):
             return
     if track.deliver(leg, lambda title, body, **kw: alerts.send(title, body, a, **kw)):
         log.info("alert sent for %s", leg.key)
+
+
+def _look(leg, c, track, now):
+    """One look at a leg between its alert and departure."""
+    a = c["alerts"]
+    try:
+        rep = checks.watch_leg(leg, c, tracker.settings(a)["watch"]["notam_age"].total_seconds())
+    except Exception as e:
+        log.warning("look for changes on %s failed: %s", leg.key, e)
+        track.looked(leg, now)
+        return
+    found = track.look(leg, rep, a, now, lambda title, body, **kw: alerts.send(title, body, a, **kw))
+    log.info("looked for changes on %s: %s", leg.key, "; ".join(found) or "nothing significant")
 
 
 def loop():

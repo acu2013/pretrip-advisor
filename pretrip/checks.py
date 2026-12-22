@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import airports, approaches, atc, datis, notams, rules, takeoff, weather
+from . import airports, approaches, atc, datis, http, notams, rules, takeoff, weather
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +109,19 @@ def check_leg(leg, cfg):
         for e in evs:
             rep["flags"].append(f"{apt} {e['type']}")
     return rep
+
+
+def watch_leg(leg, cfg, notam_age):
+    """check_leg() with current weather, ATC and ATIS, for the watch between
+    the alert and departure. NOTAMs older than notam_age seconds are pulled
+    again only if the rate limit has a free slot; else the last copy is used."""
+    want = [leg.dest] + ([leg.origin] if notams.origin_needed(cfg) else [])
+    notams.refresh([airports.icao(a) for a in want], notam_age)
+    http.clear()
+    s = datis.settings(cfg)
+    cfg = {**cfg, "atis": {**s, "cache_minutes": min(s["cache_minutes"], s["recheck_minutes"])}}
+    with notams.cached_only():
+        return check_leg(leg, cfg)
 
 
 def atis(leg, cfg, now=None):

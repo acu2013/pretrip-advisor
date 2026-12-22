@@ -22,8 +22,9 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
 - **D-ATIS** (supplemental) for both airports: letter, time, runways
   and approaches in use, and the full text. See [D-ATIS](#d-atis).
 
-About an hour before each departure it sends an alert (and a follow-up if the
-departure time moves by more than 10 minutes) through
+About an hour before each departure it sends an alert, then a short follow-up
+if something significant changes up to 15 minutes before departure or the
+departure time moves by more than 10 minutes, through
 [ntfy](https://ntfy.sh) or a Telegram bot.
 
 ## Run it with Docker
@@ -206,18 +207,57 @@ Re-check complete, no significant changes.
 ```
 
 Otherwise it is a full alert with a "Changed:" line on top. Significant means,
-compared with the last full alert:
+compared with the last message:
 
 - a new TAF at either airport;
 - the takeoff or destination alternate requirement changed, whether from a
   METAR, a NOTAM or the new time (a new METAR alone doesn't count);
 - a newly flagged NOTAM at either airport (unflagged ones, and flagged ones
   that went away, don't count);
-- a new ATC delay, or one that grew by `recheck.atc_increase_minutes` (15).
+- a new ATC delay, or one that grew by `recheck.atc_increase_minutes` (15);
+- from the ATIS: other departing runways at the departure airport, other
+  landing runways or approach types at the destination, or a runway closure
+  it didn't mention before (not repeated if a flagged NOTAM already has it).
+
+Each can be turned on or off under `alerts: significant_changes:`. Every new
+ATIS letter (`new_atis`) and every new METAR or SPECI (`new_metar`) can be
+added there; both are off.
 
 If any part of a re-check couldn't be done, you get the full alert showing
 what is missing, never "no significant changes". With the production NOTAM
 limit a re-check can take several minutes, since both airports are pulled again.
+
+#### Watch until departure
+
+From the alert until `watch.stop_before_departure_minutes` (15) before
+departure, the leg is checked again every `watch.every_minutes` (5): METAR and
+SPECI, TAF, ATC status and ATIS at both airports. If something significant
+(the list above) changed since the last message, you get a short one with only
+what changed. If not, nothing is sent.
+
+```
+DL1736 ATL-RSW: update, RWYS RSW
+
+Changed since the last message (checked 1744Z, 25 min before departure):
+
+RSW landing 24 (VISUAL), was 6 (ILS) (ATIS D 1741Z, supplemental)
+```
+
+- Each change is reported once. An ATC delay that grows slowly is reported
+  when it has grown enough since you were last told.
+- The first look is right at the alert time, because the alert itself was
+  checked about 10 minutes earlier.
+- **NOTAMs** are pulled again when an airport's copy is older than
+  `watch.notam_minutes` (15) and the rate limit has a slot free that isn't
+  reserved for another alert. In production that is one airport per look, so
+  a new NOTAM can take up to about 25 minutes to show up.
+- A source that is down is skipped for that look and never counts as a change.
+  If a message can't be sent, it is tried again every minute.
+
+Turn it off with `alerts: watch: enabled: false`. An older `config.yaml`
+without these settings uses the defaults shown.
+
+#### Schedule changes
 
 The app only knows a new time once MiCrew has written it to the calendar feed.
 Around each departure it reads the feed every
@@ -585,7 +625,8 @@ one that fits. The alert gets one line under each airport's weather, such as
 - **It never holds or changes an alert.** No D-ATIS at the airport, a
   timeout or a rate limit leaves the line out of the alert and puts a short
   note on the page. ATIS adds no flags, and the alternate, takeoff alternate
-  and NOTAM checks don't use it. A changed ATIS isn't a "significant change".
+  and NOTAM checks don't use it. A change of runway or approach does count as
+  a [significant change](#snapshot-lock-and-re-check) after the alert.
 - **Runways are read from the text by pattern**, and wording varies, so they
   can be missed or wrong. Sentences about closures, outages, hold short and
   the like are skipped. Anything not found shows as "not recognized"; the full

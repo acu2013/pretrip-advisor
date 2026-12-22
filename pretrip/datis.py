@@ -283,12 +283,13 @@ def report(icao, role, cfg):
     kind      combined, arrival or departure
     freshness CURRENT, PENDING, EXPIRED or None (see freshness()), as of
               `checked` (epoch), with the age of the ATIS ("1h 12m")
+    issued    epoch of that time, or None
     runways   {"arrivals": ["27L"], "departures": ["4R"],
                "approaches": [{"runway": "27L", "types": ["ILS"]}]}
     """
     out = {"status": "unavailable", "note": None, "icao": icao, "letter": None, "time": None,
            "text": None, "fetched": None, "kind": None, "freshness": None, "age": None,
-           "checked": None, "runways": atis_parse.empty()}
+           "checked": None, "issued": None, "runways": atis_parse.empty()}
     try:
         s = settings(cfg)
         data, at, note = fetch(icao, s)
@@ -302,7 +303,7 @@ def report(icao, role, cfg):
         if issued is not None:
             age = max(0, int(now - issued) // 60)
             out.update(time=time.strftime("%H%MZ", time.gmtime(issued)), freshness=freshness(issued, now, s),
-                       age=f"{age // 60}h {age % 60:02d}m" if age >= 60 else f"{age}m", checked=now)
+                       age=f"{age // 60}h {age % 60:02d}m" if age >= 60 else f"{age}m", checked=now, issued=issued)
         if kind not in ("combined", role):
             note = "; ".join(x for x in (note, f"only the {kind} ATIS is available") if x)
         out.update(status="ok", note=note, letter=letter if re.fullmatch("[A-Z]", letter) else None,

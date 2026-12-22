@@ -50,6 +50,7 @@ def w(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTAM_PROVIDER", "legacy")
     w = World(datetime.now(timezone.utc).replace(second=0, microsecond=0) + 100 * MIN)
     w.cfg = config.load()
+    w.cfg["alerts"]["watch"] = {"enabled": False}   # see test_watch.py
     w.track = tracker.Tracker(str(tmp_path))
     w.dir = str(tmp_path)
     monkeypatch.setattr(app, "utcnow", lambda: w.now)

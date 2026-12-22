@@ -496,6 +496,31 @@ alerts:
     # was made this much earlier than a normal check would be, the leg is
     # checked once more at lead_time_minutes before the new departure.
     repeat_if_early_minutes: 30
+  # After the alert the leg is looked at again and again until shortly before
+  # departure. You get a short message only when something significant
+  # changed since the last message, otherwise nothing.
+  watch:
+    enabled: true
+    every_minutes: 5
+    stop_before_departure_minutes: 15   # phone off after this
+    # Pull an airport's NOTAMs again once they are this old, if the FAA rate
+    # limit has a slot free. Weather, ATC and ATIS are fetched every time.
+    notam_minutes: 15
+  # What counts as a significant change, for the watch and for the re-check
+  # after a departure change. true/false each; `recheck: atc_increase_minutes`
+  # above sets how much longer an ATC delay must get.
+  significant_changes:
+    new_taf: true               # new or amended TAF, either airport
+    takeoff_alternate: true     # requirement changed (METAR/SPECI included)
+    destination_alternate: true
+    new_flagged_notam: true
+    new_atc_delay: true
+    longer_atc_delay: true
+    atis_runways: true          # departing (origin) or landing (destination)
+    atis_approaches: true       # other approach type to a landing runway
+    atis_closures: true         # ATIS names a closed runway it didn't before
+    new_atis: false             # every new ATIS letter
+    new_metar: false            # every new METAR or SPECI
   channel: ntfy                # ntfy, telegram, or none
   ntfy_server: https://ntfy.sh # topic goes in .env as NTFY_TOPIC
   # "always": send a summary for every leg. "issues": only when something
