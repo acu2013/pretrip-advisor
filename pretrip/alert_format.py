@@ -28,7 +28,7 @@ after an empty line when the layout uses blanks.
 import re
 from datetime import datetime, timezone
 
-from . import airports, notams, takeoff, weather
+from . import airports, datis, notams, takeoff, weather
 
 BLANK = "blank"
 DEFAULT_LINES = [
@@ -221,13 +221,17 @@ def _label(m, which):
 
 
 def _atis_line(rep, where):
-    """" ATIS B 1656Z (supplemental): landing 27L (ILS), 32" for the
-    destination, "...: departing 4R" for the departure airport. Nothing without D-ATIS."""
+    """" ATIS B 1656Z, Current at 1710Z (supplemental): landing 27L (ILS), 32"
+    for the destination, "...: departing 4R" for the departure airport. The
+    status has its time because a locked alert goes out some minutes later. Nothing without D-ATIS."""
     a = (rep.get("atis") or {}).get(where)
     if not a or a["status"] != "ok" or not rep.get("atis_in_alert", True):
         return []
     head = " ".join(x for x in ("ATIS", a["letter"], a["time"]) if x)
-    head += f" ({a['old']} OLD, supplemental)" if a.get("old") else " (supplemental)"
+    if a["freshness"]:
+        head += (f", {a['freshness'] if a['freshness'] != datis.EXPIRED else 'EXPIRED'} at "
+                 f"{datetime.fromtimestamp(a['checked'], timezone.utc):%H%MZ}")
+    head += " (supplemental)"
     rw = a["runways"]
     if where == "departure":
         verb, items = "departing", rw["departures"]

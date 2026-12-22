@@ -580,7 +580,7 @@ For legs departing within `atis.within_hours` (12) the page shows, for both
 airports, the letter, time, landing and departing runways, approaches in use
 and the full text. Airports with separate arrival and departure ATIS use the
 one that fits. The alert gets one line under each airport's weather, such as
-`ATIS B 1656Z (supplemental): landing 27L (ILS), 32` (turn off with `atis.in_alert`).
+`ATIS B 1656Z, Current at 1710Z (supplemental): landing 27L (ILS), 32` (turn off with `atis.in_alert`).
 
 - **It never holds or changes an alert.** No D-ATIS at the airport, a
   timeout or a rate limit leaves the line out of the alert and puts a short
@@ -590,9 +590,20 @@ one that fits. The alert gets one line under each airport's weather, such as
   can be missed or wrong. Sentences about closures, outages, hold short and
   the like are skipped. Anything not found shows as "not recognized"; the full
   text is always on the page. Tweak the patterns under `atis: patterns:`.
-- **Old broadcasts**: an ATIS issued more than `old_after_minutes` (90) ago,
-  common while a tower is closed, is marked OLD on the page and in the alert.
-- **Requests**: an airport is asked again after `cache_minutes` (10). The app
+- **Status**: each ATIS is marked by its own time (Zulu) against the clock.
+  - **Current**: issued since the last :50, mid-hour updates included. The
+    next hour's ATIS usually comes out from :50 to :00.
+  - **Update pending**: it is between :50 and :00 and this is still last
+    hour's ATIS. Also used past :00 while the ATIS is no more than an hour old
+    (a 1345Z update at 1405Z).
+  - **Expired**: it is past :00 and the ATIS is more than an hour old. Common
+    overnight, when a tower is closed.
+
+  The cutoffs are `new_hour_minute` (50) and `expired_minute` (0). The alert
+  gives the status with the time it was checked, because a locked alert goes
+  out about 10 minutes later. The status is information only, like the rest.
+- **Requests**: an airport is asked again after `cache_minutes` (10), or
+  `recheck_minutes` (2) while its ATIS isn't current. The app
   stays under 20 requests a minute and 1000 a day, waits as long as the
   service asks after HTTP 429, and stops asking for a while after an outage.
   Answers are kept in memory only, at most 24 hours.

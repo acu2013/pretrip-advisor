@@ -457,7 +457,14 @@ atis:
   cache_minutes: 10            # ask again for an airport after this long
   no_datis_minutes: 60         # same, for an airport that had no D-ATIS
   keep_on_failure_minutes: 90  # if asking fails, show the last copy this long
-  old_after_minutes: 90        # an ATIS issued longer ago than this is marked OLD
+  # Status of each ATIS, by its own time and the clock (Zulu minutes):
+  #   Current         issued since the last :50 (mid-hour updates too)
+  #   Update pending  :50 to :00 with last hour's ATIS, or past :00 with one
+  #                   that is still no more than an hour old
+  #   Expired         past :00 with an ATIS more than an hour old
+  new_hour_minute: 50          # the next hour's ATIS is expected from here
+  expired_minute: 0            # and last hour's is expired from here
+  recheck_minutes: 2           # ask again this soon while it isn't current
   timeout_seconds: 5
   # How runways and approaches are found in the text (regular expressions,
   # upper case). Set only the ones you want to change; the defaults are at

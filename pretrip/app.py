@@ -199,7 +199,8 @@ table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th
   {% for n in all_list %}<pre>{{ n.number }} {{ n.text }}{% if n.text in hid %} <span class="note">(hidden: {{ hid[n.text] }})</span>{% endif %}</pre>{% endfor %}</details>{% endif %}
 {% endmacro %}
 {% macro atis_block(apt, what, a) %}
-  <div>D-ATIS {{ apt }} ({{ what }}): {% if a.status != 'ok' %}<span class="note">{{ a.note }}</span></div>{% else %}<b>{{ a.letter or '?' }}</b> {{ a.time or 'time unknown' }}{% if a.old %} <span class="warn">OLD, issued {{ a.old }} ago</span>{% endif %}
+  <div>D-ATIS {{ apt }} ({{ what }}): {% if a.status != 'ok' %}<span class="note">{{ a.note }}</span></div>{% else %}<b>{{ a.letter or '?' }}</b> {{ a.time or 'time unknown' }}
+  <span class="badge {{ {'Current':'OK','Update pending':'NEAR','Expired':'ALT'}.get(a.freshness,'UNK') }}">{{ a.freshness or 'Age unknown' }}</span>{% if a.age %} <span class="note">{{ a.age }} old</span>{% endif %}
   <span class="note">(fetched {{ ago(a.fetched) }} ago{% if a.note %}; {{ a.note }}{% endif %})</span></div>
   {% set types = {} %}{% for x in a.runways.approaches %}{% set _ = types.update({x.runway: x.types|join('/')}) %}{% endfor %}
   <div class="note">&nbsp; {% if a.kind != 'departure' or a.runways.arrivals %}Landing: {% for r in a.runways.arrivals %}<b>{{ r }}</b>{% if types.get(r) %} ({{ types[r] }}){% endif %}{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %} &nbsp; {% endif %}

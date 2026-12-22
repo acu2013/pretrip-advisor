@@ -22,7 +22,7 @@ class Reply:
         return json.loads(json.dumps(self.data))
 
 
-def item(text, kind="combined", code="B", time="1654", updated="2027-01-15T07:55:00.1234567Z"):
+def item(text, kind="combined", code="B", time="0754", updated="2027-01-15T07:55:00.1234567Z"):
     return {"airport": "KBOS", "type": kind, "code": code, "datis": text, "time": time, "updatedAt": updated}
 
 
@@ -96,7 +96,7 @@ def test_patterns_from_config():
 
 def test_report_request_and_cache(api):
     r = datis.report("KBOS", "arrival", {})
-    assert (r["status"], r["letter"], r["time"], r["text"], r["old"]) == ("ok", "B", "1654Z", BOS, None)
+    assert (r["status"], r["letter"], r["time"], r["text"], r["freshness"]) == ("ok", "B", "0754Z", BOS, "Current")
     assert r["runways"]["arrivals"] == ["27L"]
     url, headers = api.calls[0]
     assert url == "https://atis.info/api/KBOS" and "@" not in headers["User-Agent"]
@@ -118,13 +118,72 @@ def test_separate_arrival_and_departure(api):
     assert datis.report("KATL", "arrival", {})["note"] == "only the departure ATIS is available"
 
 
-def test_old_broadcast_is_marked(api):
-    api.reply = Reply([item(BOS, updated="2027-01-15T01:30:00Z")])
-    assert datis.report("KBOS", "arrival", {})["old"] == "6h 30m"
-    datis.clear()
-    api.reply = Reply([item(BOS, updated=None)])
-    r = datis.report("KBOS", "arrival", {})
-    assert r["status"] == "ok" and r["old"] is None
+def z(text):
+    return datetime.strptime(f"2027-01-{text}+0000", "%Y-%m-%d %H%M%z").timestamp()
+
+
+@pytest.mark.parametrize("atis, now, status", [
+    ("1254", "15 1300", "Current"),
+    ("1254", "15 1349", "Current"),
+    ("1250", "15 1349", "Current"),
+    ("1254", "15 1350", "Update pending"),
+    ("1254", "15 1359", "Update pending"),
+    ("1254", "15 1400", "Expired"),
+    ("1354", "15 1354", "Current"),
+    ("1351", "15 1350", "Current"),          # their clock slightly ahead
+    ("1325", "15 1349", "Current"),          # mid-hour update
+    ("1325", "15 1355", "Update pending"),
+    ("1345", "15 1405", "Update pending"),   # past :00 but only 20 min old
+    ("1345", "15 1445", "Update pending"),
+    ("1345", "15 1446", "Expired"),
+    ("1154", "15 1355", "Expired"),          # two hours back, inside :50-:00
+    ("2354", "16 0010", "Current"),          # Zulu day rollover
+    ("2354", "16 0055", "Update pending"),
+    ("2354", "16 0100", "Expired"),
+    ("2254", "15 2355", "Update pending"),
+    ("2254", "16 0000", "Expired"),
+    ("0551", "15 1310", "Expired"),
+    ("2561", "15 1310", None), ("", "15 1310", None), (None, "15 1310", None),
+])
+def test_freshness(atis, now, status):
+    assert datis.freshness(datis.issued_at(atis, None, z(now)), z(now), datis.DEFAULTS) == status
+
+
+def test_freshness_more_than_a_day_old():
+    at = datis.issued_at("1254", "2027-01-13T12:56:00Z", z("15 1300"))
+    assert at == z("13 1254")
+    assert datis.freshness(at, z("15 1300"), datis.DEFAULTS) == "Expired"
+
+
+def test_freshness_cutoffs_from_config():
+    s = dict(datis.DEFAULTS, new_hour_minute=45, expired_minute=10)
+    at = datis.issued_at("1247", None, z("15 1344"))
+    assert [datis.freshness(at, z(f"15 {t}"), s) for t in ("1344", "1345", "1409", "1410")] == \
+        ["Current", "Update pending", "Update pending", "Expired"]
+    s = dict(datis.DEFAULTS, new_hour_minute="x")   # nonsense: the default is used
+    assert datis.freshness(z("15 1254"), z("15 1350"), s) == "Update pending"
+
+
+def test_asked_again_soon_while_not_current(api):
+    api.reply = Reply([item(BOS, time="0654")])     # it is 0800Z: expired
+    assert datis.report("KBOS", "arrival", {})["age"] == "1h 06m"
+    api.now += 60
+    datis.report("KBOS", "arrival", {})
+    assert len(api.calls) == 1
+    api.reply = Reply([item(BOS, time="0758")])
+    api.now += 61
+    assert datis.report("KBOS", "arrival", {})["freshness"] == "Current"
+    api.now += 5 * 60
+    datis.report("KBOS", "arrival", {})
+    assert len(api.calls) == 2
+
+
+def test_status_moves_on_while_cached(api):
+    api.now = z("15 0849")
+    assert datis.report("KBOS", "arrival", {})["freshness"] == "Current"
+    api.now = z("15 0850")
+    assert datis.report("KBOS", "arrival", {})["freshness"] == "Update pending"
+    assert len(api.calls) == 1
 
 
 def test_no_datis_is_remembered(api):
@@ -207,14 +266,14 @@ def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
     rep["atis"] = {"destination": datis.report("KRSW", "arrival", {}),
                    "departure": datis.report("KATL", "departure", {})}
     lines = alert_format.body(rep).split("\n")
-    new = [" ATIS B 1654Z (supplemental): landing 27L (ILS)", " ATIS B 1654Z (supplemental): departing 4R, 9"]
+    new = [" ATIS B 0754Z, Current at 0800Z (supplemental): landing 27L (ILS)", " ATIS B 0754Z, Current at 0800Z (supplemental): departing 4R, 9"]
     assert [x for x in lines if "ATIS" in x] == new
     assert lines.index(new[0]) > lines.index("RSW Weather:")
     assert "\n".join(x for x in lines if x not in new) == before
     assert tracker.signature(rep) == sig
     assert alert_format.title(rep) and not rep["errors"]
-    rep["atis"]["destination"]["old"] = "6h 30m"
-    assert " ATIS B 1654Z (6h 30m OLD, supplemental): landing" in alert_format.body(rep)
+    rep["atis"]["destination"]["freshness"] = datis.EXPIRED
+    assert " ATIS B 0754Z, EXPIRED at 0800Z (supplemental): landing" in alert_format.body(rep)
     rep["atis_in_alert"] = False
     assert alert_format.body(rep) == before
     rep["atis_in_alert"] = True
@@ -225,10 +284,10 @@ def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
 def test_page(client, monkeypatch):  # noqa: F811
     from zoneinfo import ZoneInfo
     monkeypatch.setattr(datis, "_get", lambda url, *a:
-                        Reply([item(BOS + " <b>")]) if url.endswith("/KDEN") else Reply(status=404))
+                        Reply([item(BOS + " <b>", time=f"{datetime.now(timezone.utc):%H%M}")]) if url.endswith("/KDEN") else Reply(status=404))
     soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
     add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
     page = client.get("/?all=1").get_data(as_text=True)
-    assert "D-ATIS DEN (destination)" in page and "1654Z" in page and "<b>27L</b> (ILS)" in page
+    assert "D-ATIS DEN (destination)" in page and '<span class="badge OK">Current</span>' in page and "<b>27L</b> (ILS)" in page
     assert "&lt;b&gt;" in page and 'href="https://atis.info"' in page
     assert "no D-ATIS available" in page and "Check failed" not in page

@@ -75,10 +75,14 @@ DEFAULTS = {
     "cache_minutes": 10,         # ask again for an airport after this long
     "no_datis_minutes": 60,      # ...and this long when it had no D-ATIS
     "keep_on_failure_minutes": 90,  # show the last copy this long if asking fails
-    "old_after_minutes": 90,     # an ATIS issued longer ago than this is marked old
+    "recheck_minutes": 2,        # ...but this long while the ATIS is not current
+    "new_hour_minute": 50,       # the next hour's ATIS is expected from this minute
+    "expired_minute": 0,         # and last hour's is expired from this one
     "timeout_seconds": 5,
 }
 PAUSE_NETWORK, PAUSE_429 = 120, 60
+CURRENT, PENDING, EXPIRED = "Current", "Update pending", "Expired"
+CLOCK_SLACK = 600   # an ATIS time up to 10 min ahead of our clock is not yesterday's
 
 _lock = threading.Lock()
 _cache = {}      # icao -> {"at": epoch, "data": broadcasts, {} if none}
@@ -198,6 +202,9 @@ def fetch(icao, s):
         hit = _cache.get((p.name, icao))
     if hit:
         keep = s["cache_minutes"] if hit["data"] else s["no_datis_minutes"]
+        if any(freshness(issued_at(b["time"], b["updated"], now), now, s) in (PENDING, EXPIRED)
+               for b in hit["data"].values()):
+            keep = min(float(keep), float(s["recheck_minutes"]))   # a new one may be out
         if now - hit["at"] < float(keep) * 60:
             return hit["data"], hit["at"], None
     try:
@@ -218,15 +225,53 @@ def pick(data, role):
     return next((k, data[k]) for k in (role, "combined", other) if k in data)
 
 
-def _age_minutes(updated):
-    """Minutes since the broadcast was issued, None if not known."""
+def issued_at(hhmm, updated, now):
+    """Epoch of an ATIS time ("1254", Zulu, no date): the latest one that is
+    not in the future, so 2354 read at 0010Z is yesterday's. `updated` (when
+    the service got it, ISO) catches a broadcast that is more than a day old.
+    None if the time can't be read."""
+    m = re.fullmatch(r"([01]\d|2[0-3])([0-5]\d)Z?", str(hhmm or "").strip().upper())
+    if not m:
+        return None
+    latest = now
     try:
         when = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        return max(0, round((time.time() - when.timestamp()) / 60))
+        latest = min(now, (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp())
     except ValueError:
+        pass
+    latest += CLOCK_SLACK
+    at = latest // 86400 * 86400 + int(m[1]) * 3600 + int(m[2]) * 60
+    return at if at <= latest else at - 86400
+
+
+def _minute(value, default):
+    try:
+        return int(value) % 60
+    except (TypeError, ValueError):
+        return default
+
+
+def freshness(issued, now, s):
+    """CURRENT, PENDING or EXPIRED for an ATIS issued at `issued`.
+
+    A new hour's ATIS is expected from new_hour_minute (:50) and due by
+    expired_minute (:00):
+    CURRENT  issued since the last :50, mid-hour updates included.
+    PENDING  between :50 and :00 with the previous hour's ATIS. Also after
+             :00 while the ATIS is no more than an hour old: a 1345Z special
+             at 1405Z is overdue for an update, not expired.
+    EXPIRED  anything else.
+    None if the time is not known."""
+    if issued is None:
         return None
+    start = _minute(s["new_hour_minute"], DEFAULTS["new_hour_minute"])
+    window = (_minute(s["expired_minute"], DEFAULTS["expired_minute"]) - start) % 60 * 60
+    since = (now - start * 60) // 3600 * 3600 + start * 60   # the last :50
+    if issued >= since:
+        return CURRENT
+    if (now < since + window and issued >= since - 3600) or now - issued <= 3600:
+        return PENDING
+    return EXPIRED
 
 
 def report(icao, role, cfg):
@@ -236,12 +281,14 @@ def report(icao, role, cfg):
     note      why there is nothing, or a remark on what is shown
     letter, time ("1656Z" or None), text (as broadcast), fetched (epoch)
     kind      combined, arrival or departure
-    old       None, or its age ("6h 30m") once past old_after_minutes
+    freshness CURRENT, PENDING, EXPIRED or None (see freshness()), as of
+              `checked` (epoch), with the age of the ATIS ("1h 12m")
     runways   {"arrivals": ["27L"], "departures": ["4R"],
                "approaches": [{"runway": "27L", "types": ["ILS"]}]}
     """
     out = {"status": "unavailable", "note": None, "icao": icao, "letter": None, "time": None,
-           "text": None, "fetched": None, "kind": None, "old": None, "runways": atis_parse.empty()}
+           "text": None, "fetched": None, "kind": None, "freshness": None, "age": None,
+           "checked": None, "runways": atis_parse.empty()}
     try:
         s = settings(cfg)
         data, at, note = fetch(icao, s)
@@ -250,13 +297,16 @@ def report(icao, role, cfg):
             return out
         kind, item = pick(data, role)
         letter = str(item["letter"] or "").strip().upper()
-        t = re.fullmatch(r"(\d{4})Z?", str(item["time"] or "").strip().upper())
-        age = _age_minutes(item["updated"])
-        old = f"{age // 60}h {age % 60:02d}m" if age is not None and age > float(s["old_after_minutes"]) else None
+        now = time.time()
+        issued = issued_at(item["time"], item["updated"], now)
+        if issued is not None:
+            age = max(0, int(now - issued) // 60)
+            out.update(time=time.strftime("%H%MZ", time.gmtime(issued)), freshness=freshness(issued, now, s),
+                       age=f"{age // 60}h {age % 60:02d}m" if age >= 60 else f"{age}m", checked=now)
         if kind not in ("combined", role):
             note = "; ".join(x for x in (note, f"only the {kind} ATIS is available") if x)
         out.update(status="ok", note=note, letter=letter if re.fullmatch("[A-Z]", letter) else None,
-                   time=f"{t[1]}Z" if t else None, text=item["text"], fetched=at, kind=kind, old=old,
+                   text=item["text"], fetched=at, kind=kind,
                    runways=atis_parse.parse(item["text"], s.get("patterns")))
     except Unavailable as e:
         out["note"] = str(e)
@@ -276,7 +326,7 @@ def main(argv):
         r = report(argv[0].upper(), role, cfg)
         print(f"{role}: {r['status']} {r['note'] or ''}")
         if r["status"] == "ok":
-            print(f"  information {r['letter']} {r['time']} ({r['kind']})")
+            print(f"  information {r['letter']} {r['time']} ({r['kind']}), {r['freshness'] or 'age unknown'}, {r['age'] or '?'} old")
             print(f"  runways: {r['runways']}")
             print(f"  {r['text']}")
 
