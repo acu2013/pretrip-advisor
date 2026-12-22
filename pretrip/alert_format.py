@@ -9,9 +9,9 @@ Default order (Andy's layout):
   destination_atc         Destination ATC delays
   departure_notams_yn     Significant departure NOTAMs: Y/N
   destination_notams_yn   Significant destination NOTAMs: Y/N
-  destination_weather     METAR + TAF groups in the ETA window
+  destination_weather     METAR + TAF groups in the ETA window + D-ATIS
   destination_notams      flagged NOTAMs, one line each
-  departure_weather       METAR + TAF groups in the departure window
+  departure_weather       METAR + TAF groups in the departure window + D-ATIS
   departure_notams        flagged NOTAMs, one line each
 A "blank" entry in the list adds an empty line there (repeats and a
 blank at the top or bottom are dropped).
@@ -220,6 +220,24 @@ def _label(m, which):
     return WINDOW_LABEL if m.get("_md") else f"TAF ({which} window):"
 
 
+def _atis_line(rep, where):
+    """" ATIS B 1656Z: landing 27L (ILS), 32" for the destination,
+    "...: departing 4R" for the departure airport. Nothing without D-ATIS."""
+    a = (rep.get("atis") or {}).get(where)
+    if not a or a["status"] != "ok" or not rep.get("atis_in_alert", True):
+        return []
+    head = " ".join(x for x in ("ATIS", a["letter"], a["time"]) if x)
+    rw = a["runways"]
+    if where == "departure":
+        verb, items = "departing", rw["departures"]
+    else:
+        types = {x["runway"]: "/".join(x["types"]) for x in rw["approaches"]}
+        verb = "landing"
+        items = [f"{r} ({types[r]})" if types.get(r) else r for r in rw["arrivals"]]
+    return [f" {head}: " + (_cut(f"{verb} {', '.join(items)}", 120) if items
+                            else f"{verb} runway not recognized, see page")]
+
+
 def _dest_wx(rep, m):
     leg = rep["leg"]
     out = [f"{leg.dest} Weather:"]
@@ -240,14 +258,14 @@ def _dest_wx(rep, m):
             out.append(" TS in TAF remarks")
     if rep.get("wx_note"):
         out.append(f" {rep['wx_note']}")
-    return out
+    return out + _atis_line(rep, "destination")
 
 
 def _dep_wx(rep, m):
     leg = rep["leg"]
     t = rep.get("takeoff")
     if not t:
-        return [f"{leg.origin} Weather: not checked (takeoff alternate check off)"]
+        return [f"{leg.origin} Weather: not checked (takeoff alternate check off)"] + _atis_line(rep, "departure")
     out = [f"{leg.origin} Weather:"]
     if t.get("metar"):
         out.append(f" {t['metar']}")
@@ -256,7 +274,7 @@ def _dep_wx(rep, m):
         out.append(f" {_label(m, 'dep')} {groups}")
     elif not t.get("taf_raw"):
         out.append(" TAF: none")
-    return out
+    return out + _atis_line(rep, "departure")
 
 
 class NotamSection:

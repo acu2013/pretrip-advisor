@@ -19,6 +19,9 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
   delays, closures) at both airports, from the FAA NAS Status feed. This is
   the current picture, not a forecast.
 
+- **D-ATIS** (optional, free key) for both airports: letter, time, runways
+  and approaches in use, and the full text. See [D-ATIS](#d-atis).
+
 About an hour before each departure it sends an alert (and a follow-up if the
 departure time moves by more than 10 minutes) through
 [ntfy](https://ntfy.sh) or a Telegram bot.
@@ -158,6 +161,7 @@ commented.
 | `FAA_CLIENT_ID`, `FAA_CLIENT_SECRET` | FAA API credentials (OAuth2 client id and secret for NMS) |
 | `NMS_BASE_URL` | NMS-API base URL: staging `https://api-staging.cgifederal-aim.com/nmsapi/v1` (default) or production `https://api-nms.aim.faa.gov/nmsapi/v1` |
 | `NMS_TOKEN_URL` | Optional. Defaults to `<host>/v1/auth/token` |
+| `ATIS_RELAY_API_KEY` | Optional, free key from atisrelay.com for [D-ATIS](#d-atis) |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | ntfy topic (use a long random name) and optional token |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram bot alerts |
 
@@ -561,6 +565,41 @@ PDFs plus an index of chart names. Minimums are only printed on the charts,
 and your company charts can differ from FAA charts anyway. The chart index
 could later be used to list which ILS and CAT II/III approaches exist at an
 airport, but the minimums would still come from you.
+
+## D-ATIS
+
+Optional, from [ATIS Relay](https://atisrelay.com), an unofficial third-party
+service. **Supplemental only**: never the sole source, confirm on frequency.
+
+1. Create a free account at [atisrelay.com](https://atisrelay.com) and issue
+   a key under **Account > API key**.
+2. Put it in `ATIS_RELAY_API_KEY` (`.env`, or on Unraid a masked variable;
+   an existing container needs it added with **Add another Path, Port,
+   Variable, Label or Device**). Never put it in `config.yaml` or Git.
+3. Check it from the container console: `python -m pretrip.datis KATL`.
+
+For legs departing within `atis.within_hours` (12) the page shows, for both
+airports, the letter, time, landing and departing runways, approaches in use
+and the full text. Airports with separate arrival and departure ATIS use the
+one that fits. The alert gets one line under each airport's weather, such as
+`ATIS B 1656Z: landing 27L (ILS), 32` (turn off with `atis.in_alert`).
+
+- **It never holds or changes an alert.** No key, no D-ATIS at the airport, a
+  timeout or a rate limit leaves the line out of the alert and puts a short
+  note on the page. ATIS adds no flags, and the alternate, takeoff alternate
+  and NOTAM checks don't use it. A changed ATIS isn't a "significant change".
+- **Runways are read from the text by pattern**, and wording varies, so they
+  can be missed or wrong. Sentences about closures, outages, hold short and
+  the like are skipped. Anything not found shows as "not recognized"; the full
+  text is always on the page. Tweak the patterns under `atis: patterns:`.
+- **Requests**: an airport is asked again after `cache_minutes` (10). The app
+  stays under 6 requests a minute and 400 a day (the free tier allows 10 and
+  500), and waits as long as the service asks after HTTP 429. After an outage
+  or a refused key it stops asking for a while. Answers are kept in memory
+  only, at most 24 hours.
+- **For later use in code**: `check_leg()` returns
+  `rep["atis"]["destination"]["runways"]` (and `["departure"]`) as
+  `{"arrivals": ["27L"], "departures": ["4R"], "approaches": [{"runway": "27L", "types": ["ILS"]}]}`.
 
 ## Test flights
 

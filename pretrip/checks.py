@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import airports, approaches, atc, notams, rules, takeoff, weather
+from . import airports, approaches, atc, datis, notams, rules, takeoff, weather
 
 log = logging.getLogger(__name__)
 
@@ -14,7 +14,7 @@ def check_leg(leg, cfg):
            "wx": None, "wx_note": None, "takeoff": None, "notam_status": "off",
            "notams_all": None, "notams_hidden": {}, "notams_total": None,
            "origin": None,
-           "notams_pulled": None, "notam_retry_at": None, "taf_segments": None}
+           "notams_pulled": None, "notam_retry_at": None, "taf_segments": None, "atis": None}
 
     try:
         taf = weather.fetch_taf(dest_icao)
@@ -76,6 +76,9 @@ def check_leg(leg, cfg):
         rep["atc_error"] = True
         rep["errors"].append(f"ATC status unavailable: {e}")
 
+    rep["atis"] = atis(leg, cfg)
+    rep["atis_in_alert"] = datis.settings(cfg)["in_alert"]
+
     try:
         rules.apply(rep, leg, cfg["weather"], approaches.table(cfg.get("approaches")), raw_notams, cfg["notams"])
     except Exception as e:
@@ -106,6 +109,24 @@ def check_leg(leg, cfg):
         for e in evs:
             rep["flags"].append(f"{apt} {e['type']}")
     return rep
+
+
+def atis(leg, cfg, now=None):
+    """D-ATIS for both airports ({"departure": ..., "destination": ...}, see
+    datis.report), or None when it is off or the leg is too far away. For
+    information only: it never adds an error or a flag, so it can't hold an
+    alert or change a result."""
+    try:
+        if not datis.enabled(cfg):
+            return None
+        hours = float(datis.settings(cfg)["within_hours"])
+        if leg.dep - (now or datetime.now(timezone.utc)) > timedelta(hours=hours):
+            return None
+        return {"departure": datis.report(airports.icao(leg.origin), "departure", cfg),
+                "destination": datis.report(airports.icao(leg.dest), "arrival", cfg)}
+    except Exception as e:
+        log.warning("D-ATIS skipped for %s: %s", leg.key, type(e).__name__)
+        return None
 
 
 def departure_notams(leg, cfg):

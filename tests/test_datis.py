@@ -1,0 +1,212 @@
+"""D-ATIS: parsing, requests and limits, and that it can't disturb a check."""
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from pretrip import alert_format, atis_parse, checks, datis, tracker
+from test_alert_format import rep  # noqa: F401  (a full sample report)
+from test_app import add, client  # noqa: F401
+
+ATL = "ATL ARR INFO K 1852Z. 27010KT 10SM SCT040. ARR EXPECT VIS OR ILS APCH RY 8L, 9R, 10. RWY 9L PAPI OTS."
+BOS = "BOS ATIS INFO B 1654Z. 04012KT 10SM A3021. ARRIVALS EXPECT ILS RWY 27L. DEPARTING RWY 4R, 09. RWY 33L CLSD."
+
+
+class Reply:
+    def __init__(self, data=None, status=200, headers=None):
+        self.data, self.status_code, self.headers = data, status, headers or {}
+
+    def json(self):
+        return json.loads(json.dumps(self.data))
+
+
+def combined(text, letter="B"):
+    return {"atis": {"airportID": "KBOS", "atisCode": letter, "letter": letter, "dataBody": text},
+            "arrival": None, "departure": None}
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """Fake service: api.reply is an answer or an exception; api.calls the requests."""
+    a = SimpleNamespace(reply=Reply(combined(BOS)), calls=[], now=1_800_000_000.0)
+
+    def get(url, **kw):
+        a.calls.append((url, kw))
+        if isinstance(a.reply, Exception):
+            raise a.reply
+        return a.reply
+
+    monkeypatch.setattr(datis.requests, "get", get)
+    monkeypatch.setattr(datis.time, "time", lambda: a.now)
+    monkeypatch.setenv("ATIS_RELAY_API_KEY", "secret-key")
+    datis.clear()
+    yield a
+    datis.clear()
+
+
+@pytest.mark.parametrize("text, arr, dep", [
+    (BOS, ["27L"], ["4R", "9"]),
+    (ATL, ["8L", "9R", "10"], []),
+    ("ARR RWY 26R, DEP RWY 26L", ["26R"], ["26L"]),
+    ("LANDING AND DEPARTING RWY 30L, 30R", ["30L", "30R"], ["30L", "30R"]),
+    ("LNDG RWY 26R 27L 28 DEPG RWY 26L 27R", ["26R", "27L", "28"], ["26L", "27R"]),
+    ("SIMUL VISUAL APCHS RWY 28L AND R IN USE. DEPARTING RWYS 1L, 1R", ["28L", "28R"], ["1L", "1R"]),
+    ("RWYS 1L AND 1R FOR DEPARTURE", [], ["1L", "1R"]),
+    ("DEPS RNAV OFF THE GROUND RWY 26L", [], ["26L"]),
+    ("LNDG 36L/C/R", ["36L", "36C", "36R"], []),
+    ("RWY 27 IN USE", ["27"], ["27"]),
+    ("RWY 8L/26R OPEN FOR ARRIVALS", [], []),
+    ("ARRIVALS HOLD SHORT RWY 4. DEP RWY 9 CLSD", [], []),
+    ("RWY 9. 27010KT 10SM", [], []),
+    ("", [], []),
+])
+def test_runways(text, arr, dep):
+    out = atis_parse.parse(text)
+    assert (out["arrivals"], out["departures"]) == (arr, dep)
+
+
+def test_approaches():
+    out = atis_parse.parse("APCH IN USE ILS RWY 22L, RNAV Z RWY 22R, DEPTG RWY 31L")
+    assert out["approaches"] == [{"runway": "22L", "types": ["ILS"]}, {"runway": "22R", "types": ["RNAV"]}]
+    assert out["departures"] == ["31L"]
+    assert atis_parse.parse(ATL)["approaches"][0] == {"runway": "8L", "types": ["VISUAL", "ILS"]}
+
+
+def test_patterns_from_config():
+    text = "INBOUNDS PRM RWY 9"
+    assert atis_parse.parse(text)["arrivals"] == []
+    p = {"arrival": r"\bINBOUNDS\b", "approaches": {"PRM": r"\bPRM\b"}}
+    assert atis_parse.parse(text, p) == {"arrivals": ["9"], "departures": [],
+                                         "approaches": [{"runway": "9", "types": ["PRM"]}]}
+    # A broken pattern falls back to the default.
+    assert atis_parse.parse("LNDG RWY 9", {"arrival": "("})["arrivals"] == ["9"]
+
+
+def test_report_request_and_cache(api):
+    r = datis.report("KBOS", "arrival", {})
+    assert (r["status"], r["letter"], r["time"], r["text"]) == ("ok", "B", "1654Z", BOS)
+    assert r["runways"]["arrivals"] == ["27L"]
+    url, kw = api.calls[0]
+    assert "secret-key" not in url and kw["headers"]["X-Api-Key"] == "secret-key"
+    assert kw["allow_redirects"] is False and "@" not in kw["headers"]["User-Agent"]
+    datis.report("KBOS", "departure", {})
+    assert len(api.calls) == 1            # both roles share one answer
+    api.now += 11 * 60
+    datis.report("KBOS", "arrival", {})
+    assert len(api.calls) == 2
+
+
+def test_separate_arrival_and_departure(api):
+    api.reply = Reply({"atis": None, "arrival": {"letter": "K", "dataBody": ATL},
+                       "departure": {"letter": "M", "dataBody": "ATL DEP INFO M 1850Z. DEPG RWY 8R"}})
+    assert datis.report("KATL", "arrival", {})["letter"] == "K"
+    d = datis.report("KATL", "departure", {})
+    assert (d["letter"], d["runways"]["departures"]) == ("M", ["8R"])
+
+
+def test_no_datis_is_remembered(api):
+    for reply in (Reply(status=404), Reply({"atis": None, "arrival": None, "departure": None})):
+        datis.clear()
+        api.calls.clear()
+        api.reply = reply
+        assert datis.report("KXYZ", "arrival", {})["status"] == "none"
+        assert datis.report("KXYZ", "arrival", {})["note"] == "no D-ATIS available"
+        assert len(api.calls) == 1
+
+
+def test_retry_after_is_honored(api):
+    api.reply = Reply(status=429, headers={"Retry-After": "300"})
+    assert datis.report("KBOS", "arrival", {})["status"] == "unavailable"
+    api.reply = Reply(combined(BOS))
+    api.now += 299
+    assert "rate limit" in datis.report("KATL", "arrival", {})["note"]
+    assert len(api.calls) == 1
+    api.now += 2
+    assert datis.report("KATL", "arrival", {})["status"] == "ok"
+    assert datis._retry_after("Fri, 15 Jan 2027 08:01:00 GMT", 1_800_000_000) == 60
+
+
+def test_outage_costs_one_request_and_shows_last_copy(api):
+    datis.report("KBOS", "arrival", {})
+    api.now += 11 * 60
+    api.reply = requests.ConnectTimeout("x")
+    r = datis.report("KBOS", "arrival", {})
+    assert r["status"] == "ok" and r["note"].startswith("last copy")
+    assert datis.report("KATL", "arrival", {})["status"] == "unavailable"
+    assert len(api.calls) == 2
+    api.now += 90 * 60
+    assert datis.report("KBOS", "arrival", {})["status"] == "unavailable"
+
+
+def test_own_limits_and_24_hours(api):
+    for i in range(20):
+        datis.report(f"KA{i:02d}", "arrival", {})
+    assert len(api.calls) == datis.PER_MINUTE
+    for i in range(500):
+        api.now += 60
+        datis.report(f"KB{i:03d}", "arrival", {})
+    assert len(api.calls) == datis.PER_DAY
+    api.now += datis.MAX_KEEP
+    datis.purge()
+    assert not datis._cache
+
+
+@pytest.mark.parametrize("bad", [Reply([1]), Reply({"atis": "text"}), Reply(status=500), Reply(status=403),
+                                 Reply(status=302), requests.ReadTimeout("x"), RuntimeError("x")])
+def test_bad_answers_never_raise(api, bad):
+    api.reply = bad
+    r = datis.report("KBOS", "arrival", {})
+    assert r["status"] in ("none", "unavailable") and "secret-key" not in str(r)
+
+
+def leg(hours):
+    return SimpleNamespace(origin="ATL", dest="BOS", key="k",
+                           dep=datetime.now(timezone.utc) + timedelta(hours=hours))
+
+
+def test_only_asked_when_wanted(monkeypatch):
+    calls = []
+    monkeypatch.setattr(datis, "report", lambda *a: calls.append(a[:2]) or {})
+    monkeypatch.delenv("ATIS_RELAY_API_KEY", raising=False)
+    assert checks.atis(leg(1), {}) is None
+    monkeypatch.setenv("ATIS_RELAY_API_KEY", "k")
+    assert checks.atis(leg(13), {}) is None
+    assert checks.atis(leg(1), {"atis": {"enabled": False}}) is None
+    assert not calls
+    checks.atis(leg(1), {})
+    assert calls == [("KATL", "departure"), ("KBOS", "arrival")]
+
+
+def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
+    before, sig = alert_format.body(rep), tracker.signature(rep)
+    rep["atis"] = {"destination": datis.report("KRSW", "arrival", {}),
+                   "departure": datis.report("KATL", "departure", {})}
+    lines = alert_format.body(rep).split("\n")
+    new = [" ATIS B 1654Z: landing 27L (ILS)", " ATIS B 1654Z: departing 4R, 9"]
+    assert [x for x in lines if "ATIS" in x] == new
+    assert lines.index(new[0]) > lines.index("RSW Weather:")
+    assert "\n".join(x for x in lines if x not in new) == before
+    assert tracker.signature(rep) == sig
+    assert alert_format.title(rep) and not rep["errors"]
+    rep["atis_in_alert"] = False
+    assert alert_format.body(rep) == before
+    rep["atis_in_alert"] = True
+    rep["atis"]["destination"].update(status="unavailable", note="x")
+    assert new[0] not in alert_format.body(rep)
+
+
+def test_page(client, monkeypatch):  # noqa: F811
+    from zoneinfo import ZoneInfo
+    monkeypatch.setenv("ATIS_RELAY_API_KEY", "secret-key")
+    monkeypatch.setattr(datis.requests, "get", lambda url, params, **kw:
+                        Reply(combined(BOS + " <b>")) if params["icao"] == "KDEN" else Reply(status=404))
+    datis.clear()
+    soon = datetime.now(ZoneInfo("America/New_York")) + timedelta(hours=1)
+    add(client, soon, arr=(soon + timedelta(hours=1)).strftime("%H:%M"))
+    page = client.get("/?all=1").get_data(as_text=True)
+    datis.clear()
+    assert "D-ATIS DEN (destination)" in page and "1654Z" in page and "<b>27L</b> (ILS)" in page
+    assert "&lt;b&gt;" in page and 'href="https://atisrelay.com"' in page
+    assert "no D-ATIS available" in page and "Check failed" not in page and "secret-key" not in page

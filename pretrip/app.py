@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask, redirect, render_template_string, request
 from markupsafe import Markup
 
-from . import airports, alert_format, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
+from . import airports, alert_format, alerts, approaches, checks, config, datis, http, notams, prefetch, schedule, testflights
 from . import freshness, notam_store, tracker, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -31,6 +31,7 @@ def cfg():
     c = config.load()
     http.CACHE_SECONDS = int(c.get("cache_minutes", 10)) * 60
     notams.configure(c.get("notams"))
+    datis.purge()  # runs every minute: nothing is kept past 24 hours
     return c
 
 
@@ -197,6 +198,14 @@ table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th
   {% if all_list is not none %}<details><summary class="note">All {{ all_list|length }} {{ apt }} NOTAMs in effect around {{ when }} ({{ total }} on file)</summary>
   {% for n in all_list %}<pre>{{ n.number }} {{ n.text }}{% if n.text in hid %} <span class="note">(hidden: {{ hid[n.text] }})</span>{% endif %}</pre>{% endfor %}</details>{% endif %}
 {% endmacro %}
+{% macro atis_block(apt, what, a) %}
+  <div>D-ATIS {{ apt }} ({{ what }}): {% if a.status != 'ok' %}<span class="note">{{ a.note }}</span></div>{% else %}<b>{{ a.letter or '?' }}</b> {{ a.time or 'time unknown' }}
+  <span class="note">(fetched {{ ago(a.fetched) }} ago{% if a.note %}; {{ a.note }}{% endif %})</span></div>
+  {% set types = {} %}{% for x in a.runways.approaches %}{% set _ = types.update({x.runway: x.types|join('/')}) %}{% endfor %}
+  <div class="note">&nbsp; Landing: {% for r in a.runways.arrivals %}<b>{{ r }}</b>{% if types.get(r) %} ({{ types[r] }}){% endif %}{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %}
+  &middot; Departing: {% for r in a.runways.departures %}<b>{{ r }}</b>{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %}</div>
+  <pre>{{ a.text }}</pre>{% endif %}
+{% endmacro %}
 <h1>Pre-trip advisor</h1>
 <p class="note"><b>Planning aid only.</b> Not a substitute for your dispatch release,
 official weather, NOTAMs or ATC information.</p>
@@ -302,6 +311,8 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
 {% endfor %}</pre>
   <div class="note">Shaded: groups in the ETA window, each by its own values (1-2-3 rule). Grey: outside the window.</div>
   {% else %}<pre>{{ r.taf_raw }}</pre>{% endif %}{% endif %}
+  {% if r.atis %}{{ atis_block(l.dest, 'destination', r.atis.destination) }}{{ atis_block(l.origin, 'departure', r.atis.departure) }}
+  <div class="note">D-ATIS from <a href="https://atisrelay.com">ATIS Relay</a> (atisrelay.com), current broadcast, not a forecast. Supplemental only, never the sole source: runways are read from the text by pattern, confirm on frequency.</div>{% endif %}
   {{ notam_block(l.dest, l.dest, 'ETA', r.notam_status, r.notams, r.notams_hidden, r.notams_all, r.notams_total, r.notams_pulled) }}
   {% set o = r.origin %}{% if o %}
   {{ notam_block(l.origin, l.origin ~ ' (departure, ' ~ o.window[0].strftime('%H%MZ') ~ '-' ~ o.window[1].strftime('%H%MZ') ~ ')', 'departure', o.status, o.notams, o.hidden, o.all, o.total, o.pulled) }}
