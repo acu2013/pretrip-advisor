@@ -527,13 +527,18 @@ alerts:
   # is flagged (alternate required, near mins, NOTAM hit, ATC delay).
   send: always
   include_deadheads: false
-  # Alert layout. Reorder or delete entries in `lines` to change the message.
+  # true: a short alert (flight, alternates, anything significant, condensed
+  # ATIS with wind components) with a Show all button that sends the full
+  # message below. false: always the full message. ntfy only. The button
+  # needs PUSH_TOKEN and PUBLIC_BASE_URL, see README "Show all button".
+  compact: true
+  # Layout of the full message. Reorder or delete entries in `lines` to change the message.
   # Line names: flight, takeoff_alternate, destination_alternate,
   # departure_atc, destination_atc, departure_notams_yn,
   # destination_notams_yn, destination_weather, destination_notams,
   # departure_weather, departure_notams. "blank" adds an empty line (a
   # blank at the top or bottom, or two in a row, is dropped); remove the
-  # blanks for a compact message. Leaving the whole block out gives the
+  # blanks for a tighter layout. Leaving the whole block out gives the
   # defaults shown here.
   message:
     lines: [flight, blank,
@@ -547,6 +552,8 @@ alerts:
     max_notams_per_airport: 6   # flagged NOTAMs listed per airport; rest "+N more, see page"
     notam_chars: 140            # each NOTAM line cut to this many characters
     atc_chars: 120              # each ATC delay entry cut to this
+    compact_max_notams_per_airport: 4   # same two for the compact alert
+    compact_notam_chars: 100            # (closures are always listed)
     max_bytes: 3900             # ntfy limit is 4096; NOTAM lists are trimmed to fit
     footer: "Planning aid only. Verify with official sources."
     # ntfy priority (min, low, default, high, max) by headline status.

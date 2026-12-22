@@ -29,6 +29,7 @@ moves on once its message was really sent, so a failed send is retried.
 import json
 import logging
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from . import alert_format, significant
@@ -136,6 +137,8 @@ class Tracker:
     outbox      a finished message waiting for its send time
     moved_from  original departure, if it moved before the first alert
     need_at     when the re-check now being done became necessary
+    id          random, names this leg in the Show all address
+    full        the full message as of the last check, for Show all
     """
 
     def __init__(self, data_dir):
@@ -165,7 +168,8 @@ class Tracker:
             log.warning("could not save the alert state: %s", e)
 
     def _new(self, leg):
-        r = {"flight": leg.flight, "origin": leg.origin, "dest": leg.dest, "test": _is_test(leg),
+        r = {"id": secrets.token_hex(6), "full": None,
+             "flight": leg.flight, "origin": leg.origin, "dest": leg.dest, "test": _is_test(leg),
              "dep": _iso(leg.dep), "base": None, "checked_at": None, "signature": None,
              "notified": False, "outbox": None, "moved_from": None, "need_at": None, "watched": None}
         self.records.append(r)
@@ -175,6 +179,8 @@ class Tracker:
         """Pair the legs with their records (nearest departure first), drop
         old records. Returns the legs without repeats of the same entry."""
         self.records = [r for r in self.records if _dt(r["dep"]) + KEEP_AFTER_DEPARTURE > now]
+        for r in self.records:   # saved by an older version
+            r.setdefault("id", secrets.token_hex(6))
         unique = list({(leg.key, _is_test(leg)): leg for leg in legs}.values())
         pairs = []
         for i, leg in enumerate(unique):
@@ -203,6 +209,11 @@ class Tracker:
 
     def record(self, leg):
         return self.by_key.get((leg.key, _is_test(leg)))
+
+    def full(self, leg_id):
+        """The full message for Show all: a dict with title, body and
+        markdown, or None if there is none (any more)."""
+        return next((r.get("full") for r in self.records if r.get("id") == leg_id), None)
 
     # ----- planning -----
 
@@ -296,8 +307,9 @@ class Tracker:
             if action != SNAPSHOT:
                 title = title.replace(": ", f" ({_minutes(shift)}): " if action == RECHECK
                                       else " (re-check): ", 1)
-            body = alert_format.body(rep, a, lead=lead)
+            body = alert_format.message(rep, a, lead=lead)
             prio, tags = alert_format.ntfy_extras(rep, a)
+        r["full"] = alert_format.full(rep, a, now)
         r["outbox"] = {
             "title": title, "body": body, "priority": prio, "tags": tags,
             "markdown": alert_format.is_markdown(a), "dep": _iso(leg.dep), "send_at": _iso(send_at),
@@ -319,9 +331,10 @@ class Tracker:
             sig = significant.merge(old, sig, s["atc_increase"])
         if found:
             title, body, prio, tags = alert_format.update(rep, found, a, now)
+            r["full"] = alert_format.full(rep, a, now)
             send(title, body, priority=prio, tags=tags, markdown=alert_format.is_markdown(a))
             r["notified"] = True
-        r.update(signature=sig, watched=_iso(now))
+        r.update(signature=sig, watched=_iso(now), full=alert_format.full(rep, a, now))
         self.save()
         return [c["label"] for c in found]
 

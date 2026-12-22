@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import requests
 
-from . import atis_parse, http
+from . import atis_parse, http, winds
 
 log = logging.getLogger(__name__)
 
@@ -286,10 +286,12 @@ def report(icao, role, cfg):
     issued    epoch of that time, or None
     runways   {"arrivals": ["27L"], "departures": ["4R"],
                "approaches": [{"runway": "27L", "types": ["ILS"]}]}
+    wx        wind (magnetic), altimeter and temperature, see winds.parse()
     """
     out = {"status": "unavailable", "note": None, "icao": icao, "letter": None, "time": None,
            "text": None, "fetched": None, "kind": None, "freshness": None, "age": None,
-           "checked": None, "issued": None, "runways": atis_parse.empty()}
+           "checked": None, "issued": None, "runways": atis_parse.empty(),
+           "wx": winds.parse(None)}
     try:
         s = settings(cfg)
         data, at, note = fetch(icao, s)
@@ -308,7 +310,7 @@ def report(icao, role, cfg):
             note = "; ".join(x for x in (note, f"only the {kind} ATIS is available") if x)
         out.update(status="ok", note=note, letter=letter if re.fullmatch("[A-Z]", letter) else None,
                    text=item["text"], fetched=at, kind=kind,
-                   runways=atis_parse.parse(item["text"], s.get("patterns")))
+                   runways=atis_parse.parse(item["text"], s.get("patterns")), wx=winds.parse(item["text"]))
     except Unavailable as e:
         out["note"] = str(e)
     except Exception as e:  # ATIS must never stop a check

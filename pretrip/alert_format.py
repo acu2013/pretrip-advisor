@@ -24,11 +24,18 @@ ends in a hard break and empty lines hold a no-break space (ntfy's web app
 would otherwise run the lines together and drop the empty ones).
 Problems (weather/NOTAMs/ATC unavailable) and the footer always follow,
 after an empty line when the layout uses blanks.
+
+That is the full message, body(). With alerts.compact (default, ntfy only)
+the alert is the shorter compact() instead, and the full one comes when the
+Show all button is tapped (show_all.py).
 """
+import logging
 import re
 from datetime import datetime, timezone
 
-from . import airports, datis, notams, significant, takeoff, weather
+from . import airports, datis, notams, show_all, significant, takeoff, weather, winds
+
+log = logging.getLogger(__name__)
 
 BLANK = "blank"
 DEFAULT_LINES = [
@@ -57,6 +64,9 @@ DEFAULTS = {
     # italic "TAF:". Rendered by ntfy's Android and web apps; the iPhone
     # app shows the raw asterisks, so turn this off there.
     "markdown": True,
+    # For the compact message (alerts.compact). Closures are always listed.
+    "compact_max_notams_per_airport": 4,
+    "compact_notam_chars": 100,
 }
 CLOSED_MARK = "\u26d4 CLOSED "
 
@@ -403,6 +413,121 @@ def body(rep, cfg=None, lead=()):
         text = render()
     if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
         text = _truncate(text, limit, m["_md"])
+    return text
+
+
+# ----- compact message ------------------------------------------------------
+
+def is_compact(cfg):
+    """Only for ntfy: Telegram has no Show all button to get the rest."""
+    c = cfg or {}
+    return c.get("compact") is not False and c.get("channel") == "ntfy"
+
+
+def message(rep, cfg=None, lead=()):
+    """The alert text, compact or full."""
+    if is_compact(cfg):
+        try:
+            return compact(rep, cfg, lead)
+        except Exception as e:  # better the long message than none
+            log.exception("compact message failed, full one used: %s", type(e).__name__)
+    return body(rep, cfg, lead)
+
+
+def full(rep, cfg, now):
+    """What Show all sends for this check."""
+    return {"title": title(rep), "body": body(rep, cfg, lead=[f"Full details, checked {now:%H%M}Z"]),
+            "markdown": is_markdown(cfg)}
+
+
+def _significant(rep, m):
+    """Everything that needs a look apart from the alternates."""
+    leg, out = rep["leg"], []
+    where = "in Show all" if show_all.enabled() else "see page"
+    sides = ((leg.origin, _origin_state(rep)), (leg.dest, _dest_state(rep)))
+    if rep.get("wx_note"):
+        out.append(f"{leg.dest}: {rep['wx_note']}")
+    t = rep.get("takeoff") or {}
+    storms = weather.thunderstorms(
+        f"{t.get('metar') or ''} {_taf_window(t.get('taf_raw'), t.get('taf_periods'))}", {})
+    if storms:
+        out.append(f"{leg.origin}: thunderstorms around departure ({' '.join(dict.fromkeys(storms))})")
+    short = dict(m, notam_chars=m["compact_notam_chars"])
+    for apt, (st, items, _) in sides:
+        if st == "pending":
+            out.append(f"{apt} NOTAMs: NOT PULLED YET (rate limit)")
+        elif st == "unavailable":
+            out.append(f"{apt} NOTAMs: UNAVAILABLE")
+        elif st != "ok":
+            out.append(f"{apt} NOTAMs: not checked")
+        flagged = _alert_notams(items)
+        keep = max(int(m["compact_max_notams_per_airport"]), sum(bool(n.get("closure")) for n in flagged))
+        flagged.sort(key=lambda n: not n.get("closure"))   # else in priority order
+        out += [f"{apt}{_notam_line(n, short)}" for n in flagged[:keep]]
+        if len(flagged) > keep:
+            out.append(f"{apt} +{len(flagged) - keep} more NOTAMs, {where}")
+    if rep.get("atis_in_alert", True):
+        sig = significant.signature(rep)
+        for apt, a in sig["atis"].items():
+            shut = [r for r in a["closed"] if r not in sig["closed"][apt]]
+            if shut:
+                out.append(f"{apt} ATIS: RWY {', '.join(shut)} closed")
+    for apt in dict.fromkeys((leg.origin, leg.dest)):
+        out += [f"{apt} ATC: {_cut(e['type'] + ' ' + e['details'], m['atc_chars'])}"
+                for e in (rep.get("atc") or {}).get(apt) or []]
+    return out
+
+
+def _conditions(wx, true=False):
+    w = wx["wind"]
+    return " " + ", ".join([
+        "Wind " + (winds.wind_text(w) + (" true" if true and w["kt"] else "") if w else "?"),
+        wx["altimeter"] or "altimeter ?", wx["temp"] or "temp ?"])
+
+
+def _compact_atis(rep, where):
+    """Letter, runways, wind with components, altimeter, temperature. The
+    METAR's values where there is no D-ATIS."""
+    leg, dep = rep["leg"], where == "departure"
+    apt = leg.origin if dep else leg.dest
+    a = (rep.get("atis") or {}).get(where)
+    if not a or a["status"] != "ok":
+        metar = (rep.get("takeoff") or {}).get("metar") if dep else rep.get("metar")
+        if not metar:
+            return [f"{apt}: no ATIS or METAR"]
+        at = re.search(r"\b\d{2}(\d{4}Z)\b", metar)
+        return [f"{apt} METAR{' ' + at[1] if at else ''} (no ATIS)", _conditions(winds.parse(metar), true=True)]
+    head = " ".join(x for x in (apt, "ATIS", a["letter"], a["time"]) if x)
+    if a["freshness"] and a["freshness"] != datis.CURRENT:
+        word = "EXPIRED" if a["freshness"] == datis.EXPIRED else a["freshness"]
+        head += f", {word} at {datetime.fromtimestamp(a['checked'], timezone.utc):%H%MZ}"
+    rw = a["runways"]
+    types = {} if dep else {x["runway"]: "/".join(x["types"]) for x in rw["approaches"]}
+    names = [f"{r} ({types[r]})" if types.get(r) else r for r in rw["departures" if dep else "arrivals"]]
+    verb = "Departing" if dep else "Landing"
+    out = [head, f" {verb} {', '.join(names)}" if names else f" {verb} runway not recognized",
+           _conditions(a["wx"])]
+    return out + [f" RWY {', '.join(rs)}: {text}" for rs, text in a.get("components") or []]
+
+
+def compact(rep, cfg=None, lead=()):
+    """The short alert: flight, alternates, what is significant, ATIS."""
+    m = settings(cfg)
+    m["_md"] = use_markdown(cfg)
+    problems = [f"! {_cut(e, 200)}" for e in rep.get("errors") or []]
+    found = _significant(rep, m)
+    groups = [list(lead), _flight(rep, m), _takeoff_yn(rep, m) + _dest_yn(rep, m),
+              ["Significant:", *(f" {x}" for x in found)] if found else
+              [] if problems else ["Nothing significant."],
+              problems]
+    if rep.get("atis_in_alert", True):
+        groups += [_compact_atis(rep, "departure"), _compact_atis(rep, "destination")]
+    if m.get("footer"):
+        groups.append([m["footer"]])
+    text = "\n\n".join("\n".join(g) for g in groups if g)
+    text = _md(text) if m["_md"] else _plain(text)
+    if len(text.encode("utf-8")) > int(m["max_bytes"]):
+        text = _truncate(text, int(m["max_bytes"]), m["_md"])
     return text
 
 

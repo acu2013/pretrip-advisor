@@ -10,5 +10,5 @@ COPY config.yaml VERSION ./
 ARG GIT_SHA=""
 ENV GIT_SHA=$GIT_SHA
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data CONFIG_PATH=/app/config.yaml TZ=America/Chicago
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["python", "-m", "pretrip.app"]

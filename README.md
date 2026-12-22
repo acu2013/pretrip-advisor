@@ -163,6 +163,7 @@ commented.
 | `NMS_BASE_URL` | NMS-API base URL: staging `https://api-staging.cgifederal-aim.com/nmsapi/v1` (default) or production `https://api-nms.aim.faa.gov/nmsapi/v1` |
 | `NMS_TOKEN_URL` | Optional. Defaults to `<host>/v1/auth/token` |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | ntfy topic (use a long random name) and optional token |
+| `PUSH_TOKEN`, `PUBLIC_BASE_URL`, `PUSH_PORT` | The [Show all button](#show-all-button) on alerts. Empty token = no button |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram bot alerts |
 
 ### Alerts
@@ -266,8 +267,126 @@ the feed can't be read, alerts continue from the last good schedule. Alert
 history is in `data/alert_state.json`. All of these settings have defaults, so
 an older `config.yaml` works unchanged.
 
-The alert is short and always in this order (change it under
-`alerts.message.lines` in `config.yaml`):
+#### Compact alert
+
+With `alerts.compact: true` (the default, ntfy only) the alert is short:
+
+```
+DL1736 ATL-RSW  Dep 17:09L/2209Z  Arr 19:09L/0009Z
+
+Takeoff Alternate Required: N
+Destination Alternate Required: Y (FM 172339Z-180309Z: ceiling 600 ft, vis 2 SM)
+
+Significant:
+ RSW ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 14/32 CLSD
+ ATL ATC: Ground Delay Reason: WX / low ceilings; Avg: 45 minutes
+
+ATL ATIS X 2052Z
+ Departing 27R, 28
+ Wind 270/10G20, A3010, 12/02
+ RWY 27R, 28: headwind 10G20, crosswind 1G2 L
+
+RSW ATIS B 2053Z
+ Landing 6 (ILS)
+ Wind 090/08, A3001, 24/18
+ RWY 6: headwind 7, crosswind 4 R
+
+Planning aid only. Verify with official sources.
+```
+
+**Significant** lists, or says "Nothing significant.":
+
+- every flagged NOTAM (severity `alert`) at either airport, closures first.
+  Up to `message.compact_max_notams_per_airport` (4) each, but closures are
+  never left out; the rest are counted;
+- every FAA delay, ground stop or closure (ATC) at either airport;
+- a runway the ATIS says is closed that no flagged NOTAM covers;
+- thunderstorms in the METAR or TAF around departure (at the destination they
+  make an alternate required, which has its own line);
+- a current destination METAR that is worse than the TAF;
+- NOTAMs that were not checked, and any check that failed (`!`), so missing
+  data never reads as "Nothing significant".
+
+What is flagged is decided exactly as before; only the layout is shorter.
+
+**ATIS wind components.** They are worked out for every runway the ATIS has
+departures on (origin) or landings on (destination), because it can't tell
+which one you will get. Runways with the same numbers share a line. `L` / `R`
+is the side the wind comes from, `10G20` is steady and gust.
+
+- The ATIS wind is taken as **magnetic**. METARs give true wind: comparing both
+  for the same minute (2026-12-22) gave SEA 120 / 140, PDX 170 / 190 and
+  BOS 310 / 290, which is the local variation.
+- Runway headings are the true ones from OurAirports minus the variation from
+  the World Magnetic Model (`pygeomag`, valid through 2029). If either is
+  missing, the runway number times 10 is used, which can be several degrees off.
+- Airports without D-ATIS show wind (true), altimeter and temperature from the
+  METAR, without components because the runway isn't known.
+
+The follow-up messages after the alert already list only what changed, so they
+look the same as before. `compact: false` brings back the full message
+everywhere.
+
+#### Show all button
+
+The button on every alert and follow-up sends you the full message as a second
+notification, as of that flight's last check. It fetches nothing new, so it
+costs no NOTAM pulls. A second tap within a minute does nothing unless there is
+something new to show, and at most 10 are sent in 10 minutes.
+
+Your phone has to reach the app for this. The button has **its own port
+(8081)** that answers only the button; every other address there is "Not
+found". The web page has no login and stays on 8080: **never point a tunnel or
+port forward at 8080.**
+
+1. **Token.** In a terminal, run `openssl rand -hex 32` and copy the result.
+2. **Container settings.** On Unraid: Docker tab > pretrip-advisor > Edit. New
+   template fields don't appear in an existing container, so use **Add another
+   Path, Port, Variable, Label or Device** three times:
+
+   | Type | Name | Container port / Key | Value |
+   |---|---|---|---|
+   | Port | Show all port | `8081` | `8081` |
+   | Variable | Show all token | `PUSH_TOKEN` | the token |
+   | Variable | Show all public address | `PUBLIC_BASE_URL` | `https://pretrip.example.com` (your hostname) |
+
+   With docker compose, set the two variables in `.env`; the port is mapped.
+3. **Cloudflare tunnel.** In the Cloudflare dashboard: **Networking > Tunnels >
+   Create Tunnel**, and run the `cloudflared` command it shows (on Unraid, as a
+   container). Then in the tunnel: **Routes > Add route > Published
+   application**, with
+
+   - Hostname: `pretrip` + your domain
+   - Service URL: `http://<unraid-ip>:8081`
+
+   Add no other route. With a `cloudflared` config file instead:
+
+   ```yaml
+   ingress:
+     - hostname: pretrip.example.com
+       path: ^/push/
+       service: http://<unraid-ip>:8081
+     - service: http_status:404
+   ```
+
+   Don't put Cloudflare Access or a challenge in front of that hostname: the
+   ntfy app can't log in or solve one.
+4. **Test.** Press **Send test alert** on the page and tap **Show all**: "Show
+   all works." should arrive. If the test alert says the button is off, it says
+   why. `https://pretrip.example.com/` in a browser must say "Not found".
+
+No tunnel needed if your phone reaches the server through a VPN such as
+Tailscale: set `PUBLIC_BASE_URL` to `http://<server's VPN address>:8081`.
+
+**If a button link leaks** (the ntfy topic's readers see it), it can only make
+the app send that one flight's message to your own topic again. The link holds a
+key made from the token and a random flight id, never the token itself, and dies
+36 hours after departure. To void all links, change `PUSH_TOKEN`.
+
+#### Full message
+
+The full message (Show all, or `compact: false`) is always in this order
+(change it under `alerts.message.lines` in `config.yaml`):
 
 ```
 DL1736 ATL-RSW  Dep 17:09L/2209Z  Arr 19:09L/0009Z
@@ -299,7 +418,7 @@ Planning aid only. Verify with official sources.
 ```
 
 - Groups are separated by empty lines: `blank` entries in
-  `alerts.message.lines`. Remove them for a compact message, or move them.
+  `alerts.message.lines`. Remove them for a tighter layout, or move them.
 - Weather lines show the current METAR and only the TAF groups that touch
   the ETA window (destination) or the departure window (departure). The
   window line's "TAF:" label is bold italic: ntfy gets the message as
