@@ -255,6 +255,8 @@ class Event:
     lines: list = field(default_factory=list)   # (text, kind, note)
     exported: object = None  # UTC time MiCrew exported the feed ("This data imported on ...")
     exported_text: str = ""
+    modified: object = None  # UTC LAST-MODIFIED, if the feed has it
+    stamped: object = None   # UTC DTSTAMP
 
     @property
     def problems(self):
@@ -275,6 +277,17 @@ class Event:
         return s
 
 
+def _utc_field(ev, name):
+    """A calendar timestamp field as a UTC datetime, or None if absent or unusable."""
+    try:
+        v = ev.decoded(name)
+    except (KeyError, ValueError):
+        return None
+    if not isinstance(v, datetime):
+        return None
+    return v.astimezone(timezone.utc) if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+
 def parse_feed(data, deadhead_prefixes=("DD", "D"), ignore_lines=()):
     """Return (legs sorted by departure, events sorted by start). `ignore_lines`
     are extra regexes (strings) for harmless description lines."""
@@ -286,7 +299,8 @@ def parse_feed(data, deadhead_prefixes=("DD", "D"), ignore_lines=()):
         start = ev.decoded("DTSTART")
         end = ev.decoded("DTEND") if ev.get("DTEND") else None
         summary = str(ev.get("SUMMARY", ""))
-        e = Event(summary=summary, trip=summary.split(" ")[0], start=start, end=end, description=desc)
+        e = Event(summary=summary, trip=summary.split(" ")[0], start=start, end=end, description=desc,
+                  modified=_utc_field(ev, "LAST-MODIFIED"), stamped=_utc_field(ev, "DTSTAMP"))
         if desc:
             sdate = start.date() if isinstance(start, datetime) else start
             e.legs = parse_description(desc, e.trip, sdate, tuple(deadhead_prefixes), e.lines, ignore)

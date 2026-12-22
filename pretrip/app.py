@@ -10,17 +10,18 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, redirect, render_template_string, request
+from markupsafe import Markup
 
 from . import airports, alert_format, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
-from . import notam_store, version
-from . import tracker
+from . import freshness, notam_store, tracker, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
 
 CHECK_HOURS = 36  # legs departing sooner than this get checked on the page
 
-state = {"legs": [], "events": [], "refreshed": None, "error": None, "error_at": None}
+state = {"legs": [], "events": [], "refreshed": None, "error": None, "error_at": None,
+         "fetch_error": None, "fetch_failed_at": None}  # set while the latest schedule fetch has failed
 lock = threading.Lock()
 track = None  # tracker.Tracker once the background loop runs
 app = Flask(__name__)
@@ -34,13 +35,24 @@ def cfg():
 
 
 def refresh_schedule(c):
+    """Read the feed. On failure the last good schedule and its time are kept."""
+    try:
+        _refresh_schedule(c)
+    except Exception as e:
+        with lock:
+            state.update(fetch_error=str(e)[:300], fetch_failed_at=datetime.now(timezone.utc))
+        raise
+
+
+def _refresh_schedule(c):
     url = os.environ.get("FEED_URL")
     if not url:
         raise RuntimeError("FEED_URL not set (.env file, or the Unraid container settings)")
     legs, events = schedule.parse_feed(schedule.fetch(url), c["schedule"]["deadhead_prefixes"],
                                        c["schedule"].get("ignore_lines") or [])
     with lock:
-        state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None)
+        state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None,
+                     fetch_error=None, fetch_failed_at=None)
     problems = sum(len(e.problems) for e in events)
     log.info("schedule refreshed: %d events, %d legs, %d lines not understood",
              len(events), len(legs), problems)
@@ -188,8 +200,8 @@ table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th
 <h1>Pre-trip advisor</h1>
 <p class="note"><b>Planning aid only.</b> Not a substitute for your dispatch release,
 official weather, NOTAMs or ATC information.</p>
-<p class="note">Schedule refreshed {{ refreshed or "not yet" }}.
-{% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
+{{ freshness }}
+<p class="note">{% if error %}<span class="warn">Last error: {{ error }}</span>{% endif %}
 <form method="post" action="/refresh" style="display:inline"><button>Refresh now</button></form>
 <a href="/schedule">Synced schedule</a>
 <form method="post" action="/test-alert" style="display:inline"><button>Send test alert</button></form></p>
@@ -339,8 +351,9 @@ def index():
                 rep = {"weather": None, "wx": None, "wx_note": None, "metar_check": None, "metar": None, "takeoff": None, "taf_raw": None, "notams": None,
                        "atc": {}, "errors": [f"Check failed: {type(e).__name__}: {e}"]}
         items.append({"leg": leg, "rep": rep, "alert": track.describe(leg) if track else None})
-    refreshed = state["refreshed"].strftime("%d %b %H:%MZ") if state["refreshed"] else None
-    return render_template_string(PAGE, items=items, **approach_context(c), refreshed=refreshed, error=state["error"],
+    # A failed fetch is already described in the freshness lines.
+    error = state["error"] if state["error"] != state["fetch_error"] else None
+    return render_template_string(PAGE, items=items, **approach_context(c), freshness=Markup(freshness.html(state, lock, now)), error=error,
                                   notam_info=notam_info(), ago=_ago, **taf_context(c), version=version.get(),
                                   pending=[p[1:] if len(p) == 4 and p[0] in "KP" else p for p in pending],
                                   pending_seconds=pending_seconds(pending),
