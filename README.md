@@ -551,13 +551,29 @@ date (December trips running into January are handled). Legs that start with
 legs (vacation, training, days off) are skipped. Hotel and layover lines are
 ignored.
 
+## How fresh the schedule is
+
+Both pages show two times, in Central:
+
+- **Last successful schedule fetch**: when the app last read the calendar
+  feed. If the latest try failed, a red line says when and why, and the
+  schedule from the last good fetch stays in use.
+- **MiCrew data as of**: how old the data in the calendar is. It is the newest
+  `This data imported on 16Dec at 13:58 (GMT -06:00)` line in any event. If
+  the feed has no such line, the calendar's own `LAST-MODIFIED` is used, then
+  `DTSTAMP`, and the page says which one it was.
+
+A recent fetch with old MiCrew data means the calendar itself has not been
+updated from MiCrew since then.
+
 ## Synced schedule page
 
 The **Synced schedule** link (next to *Refresh now*, and in the page
 footer) opens `/schedule`: everything the app read from the feed in its last
 sync, so you can check it against MiCrew. It shows:
 
-- when the feed was last synced, the last sync error if any, and a
+- when the feed was last read successfully, how old the MiCrew data in it is
+  (see *How fresh the schedule is* below), the last error if any, and a
   **Sync now** button;
 - every event from yesterday on (`show past too` for older ones): title,
   report and release times from the calendar event (local and Z), and for
@@ -568,9 +584,7 @@ sync, so you can check it against MiCrew. It shows:
   legs green, layover/hotel lines grey, and lines the parser did not
   understand or skipped (unknown airport, no `Rpt-` line before a leg, a
   flight line in an unexpected format) in red. Events with such lines are
-  outlined red and open, and the count is at the top of the page;
-- when MiCrew exported the feed, read from the `This data imported on 16Dec
-  at 13:58 (GMT -06:00)` line (shown in Z near the top).
+  outlined red and open, and the count is at the top of the page.
 
 Known harmless lines stay visible but grey, with the reason beside them: the
 MiCrew export time, the `TOTALS` header and pay lines such as

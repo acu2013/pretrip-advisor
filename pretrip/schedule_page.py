@@ -4,8 +4,9 @@ URL is secret and is never shown here."""
 from datetime import datetime, timedelta, timezone
 
 from flask import render_template_string
+from markupsafe import Markup
 
-from . import testflights, version
+from . import freshness, testflights, version
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,8 +33,8 @@ pre{white-space:pre-wrap;background:#f6f6f6;padding:.4rem;font-size:.8rem;margin
 <p class="note">What the app imported from your schedule feed in its last sync. Check it against
 MiCrew. Leg times are local at each airport, as in the feed; the Z times are what the
 app worked out and uses for alerts and weather windows.</p>
-<p>Last synced: <b>{{ refreshed or "not yet" }}</b>{% if refreshed_ago %} ({{ refreshed_ago }} ago){% endif %}.
-Re-read every {{ refresh_minutes }} min.
+{{ freshness }}
+<p>Re-read every {{ refresh_minutes }} min.
 <form method="post" action="/refresh" style="display:inline"><input type="hidden" name="next" value="schedule"><button>Sync now</button></form></p>
 {% if error %}<p class="warn">Last sync error{% if error_at %} ({{ error_at }}){% endif %}: {{ error }}</p>{% endif %}
 <p>{{ n_events }} event{{ 's' if n_events != 1 }} and {{ n_legs }} leg{{ 's' if n_legs != 1 }} shown
@@ -41,7 +42,6 @@ Re-read every {{ refresh_minutes }} min.
 <a href="/schedule{{ '' if show_past else '?past=1' }}">{{ 'hide past' if show_past else 'show past too' }}</a>).
 {% if n_problems %}<span class="warn"><b>{{ n_problems }} line{{ 's' if n_problems != 1 }} not understood or skipped</b>, highlighted in red below.</span>
 {% else %}Every line was understood.{% endif %}</p>
-{% if exported %}<p class="note">Exported from MiCrew: <b>{{ exported }}</b>{% if exported_ago %} ({{ exported_ago }} ago){% endif %}.</p>{% endif %}
 
 {% if tests %}<h2>Test flights</h2>
 <table><tr><th>Date</th><th>Flight</th><th>Route</th><th>Local</th><th>Zulu</th><th></th></tr>
@@ -98,25 +98,6 @@ def _end_utc(e):
 KNOWN_WHY = ("MiCrew export time", "pay totals header", "pay detail", "ignore_lines in config.yaml")
 
 
-def _ago(now, t):
-    mins = int((now - t).total_seconds() // 60)
-    if mins < 0:
-        return None
-    if mins >= 48 * 60:
-        return f"{mins // 1440} days"
-    return f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
-
-
-def _exported(events, now):
-    """The latest MiCrew export time found in any event, as page text."""
-    parsed = [e.exported for e in events if getattr(e, "exported", None)]
-    if parsed:
-        t = max(parsed)
-        return t.strftime("%d %b %H:%MZ"), _ago(now, t)
-    raw = [e.exported_text for e in events if getattr(e, "exported_text", "")]
-    return (raw[0], None) if raw else (None, None)
-
-
 def _view(e):
     warnings, notes = [], []
     if e.looks_like_trip and not e.legs:
@@ -139,24 +120,21 @@ def render(c, state, lock, show_past=False, now=None):
     with lock:
         events = list(state.get("events") or [])
         refreshed, error, error_at = state["refreshed"], state["error"], state.get("error_at")
+        if error == state.get("fetch_error"):  # already described in the freshness lines
+            error = None
     cutoff = now - timedelta(days=1)
     if not show_past:
         events = [e for e in events if _end_utc(e) >= cutoff]
     views = [_view(e) for e in events]
-    exported, exported_ago = _exported(state.get("events") or [], now)
     try:
         tests = [l for l in testflights.legs() if show_past or l.arr >= cutoff]
     except Exception:
         tests = []
-    ago = None
-    if refreshed:
-        mins = int((now - refreshed).total_seconds() // 60)
-        ago = f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
     return render_template_string(
         PAGE, events=views, tests=tests, show_past=show_past,
         n_events=len(views), n_legs=sum(len(v["legs"]) for v in views),
         n_problems=sum(v["problems"] for v in views),
-        refreshed=refreshed.strftime("%d %b %H:%MZ") if refreshed else None, refreshed_ago=ago,
-        error=error, error_at=error_at.strftime("%d %b %H:%MZ") if error_at else None,
+        refreshed=refreshed, freshness=Markup(freshness.html(state, lock, now)),
+        error=error, error_at=freshness.central(error_at) if error_at else None,
         refresh_minutes=c["schedule"]["refresh_minutes"], version=version.get(),
-        exported=exported, exported_ago=exported_ago, known_why=KNOWN_WHY)
+        known_why=KNOWN_WHY)

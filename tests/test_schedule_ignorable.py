@@ -96,7 +96,7 @@ def test_feed_and_page(monkeypatch):
     monkeypatch.setenv("FEED_URL", "https://example.test/secret")
     A.state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None)
     page = A.app.test_client().get("/schedule?past=1").get_data(as_text=True)
-    assert "Exported from MiCrew: <b>16 Dec 19:58Z</b>" in page
+    assert "MiCrew data as of <b>Wed 16 Dec 13:58 CST</b>" in page
     assert "1 line not understood or skipped" in page
     assert "pay detail" in page and "MiCrew export time" in page and "pay totals header" in page
     assert "21:11TL" in page and "This data imported on 16Dec" in page
