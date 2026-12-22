@@ -19,7 +19,7 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
   delays, closures) at both airports, from the FAA NAS Status feed. This is
   the current picture, not a forecast.
 
-- **D-ATIS** (optional, free key) for both airports: letter, time, runways
+- **D-ATIS** (supplemental) for both airports: letter, time, runways
   and approaches in use, and the full text. See [D-ATIS](#d-atis).
 
 About an hour before each departure it sends an alert (and a follow-up if the
@@ -161,7 +161,6 @@ commented.
 | `FAA_CLIENT_ID`, `FAA_CLIENT_SECRET` | FAA API credentials (OAuth2 client id and secret for NMS) |
 | `NMS_BASE_URL` | NMS-API base URL: staging `https://api-staging.cgifederal-aim.com/nmsapi/v1` (default) or production `https://api-nms.aim.faa.gov/nmsapi/v1` |
 | `NMS_TOKEN_URL` | Optional. Defaults to `<host>/v1/auth/token` |
-| `ATIS_RELAY_API_KEY` | Optional, free key from atisrelay.com for [D-ATIS](#d-atis) |
 | `NTFY_TOPIC`, `NTFY_TOKEN` | ntfy topic (use a long random name) and optional token |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram bot alerts |
 
@@ -568,23 +567,22 @@ airport, but the minimums would still come from you.
 
 ## D-ATIS
 
-Optional, from [ATIS Relay](https://atisrelay.com), an unofficial third-party
-service. **Supplemental only**: never the sole source, confirm on frequency.
+From [atis.info](https://atis.info), a third-party service that needs no key
+or setup. It says of itself: "Do not use for real world flight planning or
+navigation." **Supplemental only**: never the sole source, confirm on
+frequency. Turn it off with `atis: enabled: false` in `config.yaml`.
 
-1. Create a free account at [atisrelay.com](https://atisrelay.com) and issue
-   a key under **Account > API key**.
-2. Put it in `ATIS_RELAY_API_KEY` (`.env`, or on Unraid a masked variable;
-   an existing container needs it added with **Add another Path, Port,
-   Variable, Label or Device**). Never put it in `config.yaml` or Git.
-3. Check it from the container console: `python -m pretrip.datis KATL`.
+About 75 larger US airports have D-ATIS there; Canadian ones do not. To see
+what the app gets and reads out of it, run `python -m pretrip.datis KATL` in
+the container console.
 
 For legs departing within `atis.within_hours` (12) the page shows, for both
 airports, the letter, time, landing and departing runways, approaches in use
 and the full text. Airports with separate arrival and departure ATIS use the
 one that fits. The alert gets one line under each airport's weather, such as
-`ATIS B 1656Z: landing 27L (ILS), 32` (turn off with `atis.in_alert`).
+`ATIS B 1656Z (supplemental): landing 27L (ILS), 32` (turn off with `atis.in_alert`).
 
-- **It never holds or changes an alert.** No key, no D-ATIS at the airport, a
+- **It never holds or changes an alert.** No D-ATIS at the airport, a
   timeout or a rate limit leaves the line out of the alert and puts a short
   note on the page. ATIS adds no flags, and the alternate, takeoff alternate
   and NOTAM checks don't use it. A changed ATIS isn't a "significant change".
@@ -592,11 +590,14 @@ one that fits. The alert gets one line under each airport's weather, such as
   can be missed or wrong. Sentences about closures, outages, hold short and
   the like are skipped. Anything not found shows as "not recognized"; the full
   text is always on the page. Tweak the patterns under `atis: patterns:`.
+- **Old broadcasts**: an ATIS issued more than `old_after_minutes` (90) ago,
+  common while a tower is closed, is marked OLD on the page and in the alert.
 - **Requests**: an airport is asked again after `cache_minutes` (10). The app
-  stays under 6 requests a minute and 400 a day (the free tier allows 10 and
-  500), and waits as long as the service asks after HTTP 429. After an outage
-  or a refused key it stops asking for a while. Answers are kept in memory
-  only, at most 24 hours.
+  stays under 20 requests a minute and 1000 a day, waits as long as the
+  service asks after HTTP 429, and stops asking for a while after an outage.
+  Answers are kept in memory only, at most 24 hours.
+- **Other services** can be added as a class in `pretrip/datis.py`
+  (`PROVIDERS`) and chosen with `atis: provider:`.
 - **For later use in code**: `check_leg()` returns
   `rep["atis"]["destination"]["runways"]` (and `["departure"]`) as
   `{"arrivals": ["27L"], "departures": ["4R"], "approaches": [{"runway": "27L", "types": ["ILS"]}]}`.

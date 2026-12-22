@@ -13,21 +13,21 @@ import re
 log = logging.getLogger(__name__)
 
 DEFAULTS = {
-    "arrival": r"\b(ARRIVALS?|ARRIVING|ARRS?|ARVLS?|LANDINGS?|LNDG|LDG|LNDNG|APPROACH(ES)?|APCHS?|APCHES|APPS?|APPCH(S|ES)?)\b",
+    "arrival": r"\b(ARRIVALS?|ARRIVING|ARRS?|ARVLS?|ARVNG|LANDINGS?|LANDG|LNDG|LND|LDG|LNDNG|APPROACH(ES)?|APCHS?|APCHES|APPS?|APRS?|APPRS?|APPCH(S|ES)?)\b",
     "departure": r"\b(DEPARTURES?|DEPARTING|DEPS?|DEPG|DEPTG|DEPTS?|DEPARTS?|DPTG|DPTR|TAKE-?OFFS?|TKOFS?)\b",
     # Runways in a sentence with neither cue count for both if this matches.
     "both": r"\b(IN USE|ACTIVE)\b",
     # A sentence matching this is skipped.
     "exclude": (r"\b(CLSD|CLOSED|CLOSURE|OTS|U/S|OUT OF SERVICE|INOP\w*|UNUSABLE|UNAVBL|NOT AVBL|NOT AVAILABLE|"
                 r"UNAVAILABLE|NOT AUTHORIZED|HOLD(ING)? SHORT|CROSS(ING)?|WIND ?SHEAR|LLWS|MICROBURST|PIREPS?|"
-                r"BRAKING|FICON|RWYCC|CONDITION CODES?|RVR|PAPI|VASI|REIL|MALSR|ALSF\S*|BIRDS?|CRANES?)\b"),
+                r"BRAKING|FICON|RWYCC|CONDITION CODES?|RVR|PAPI|VASI|REIL|MALSR|ALSF\S*|BIRDS?|CRANES?|NO CAT)\b"),
     # Name shown: pattern. Checked in this order.
     "approaches": {
         "CAT II/III": r"\bCAT(EGORY)?\s*(II|III|2|3)\b(\s*(/|AND|OR)\s*(III|3)\b)?",
         "ILS": r"\bILS\b",
         "LOC": r"\b(LOC|LOCALIZER)\b",
-        "RNAV": r"\b(RNAV|RNP|GPS)\b",
-        "VISUAL": r"\b(VISUALS?|VSBL|VIS(?!\s+[\d/]+\b))\b",
+        "RNAV": r"\b(R-?NAV|RNP|GPS)\b",
+        "VISUAL": r"\b(VISUALS?|VSBL|VA|(?<!SFC )(?<!TWR )VIS(?!\s+\d+\s+\d))\b",
         "LDA": r"\bLDA\b",
         "VOR": r"\bVOR\b",
     },
@@ -39,14 +39,23 @@ _KEY = r"(?:RUNWAYS?|RWYS?|RYS?)"
 _SEP = r"(?:\s*(?:,|/|&)\s*(?:(?:AND|OR)\s+)?|\s+(?:AND|OR)\s+)"
 _ONE = rf"{_NUM}(?:{_SIDE}\b|\b(?![./]\d))"
 # "RWY 8L, 9R AND 10", "RWYS 28R 22L", "RWY 36L/C/R", "ILS 27L"
-_LIST = re.compile(
-    rf"(?:\b{_KEY}(?:\s+IN\s+USE)?\s*{_ONE}|(?<![\w/.]){_NUM}[LRC]\b)"
-    rf"(?:{_SEP}(?:{_KEY}\s*)?{_ONE}|{_SEP}[LRC]\b|\s+(?:{_KEY}\s*{_ONE}|{_NUM}[LRC]\b|"
-    rf"{_NUM}(?=\s*(?:,|$)|\s+(?:DEP|DPT|ARR|LAND|LND|LDG|APCH|APPR|AND|IN USE))))*")
-_ITEM = re.compile(rf"(?P<n>{_NUM})\s?(?P<s>LEFT|RIGHT|CENTER|[LRC])?\b|(?<=[\s/,&])(?P<only>[LRC])\b")
+_KEYED = rf"{_NUM}(?:{_SIDE}\b|\b)"
+_AND_SIDE = rf"{_SEP}(?:LEFT|RIGHT|CENTER|[LRC])\b"
+_END = r"(?=\s*(?:,|&|/(?!\d)|$)|\s+(?:DEP|DPT|ARR|LAND|LND|LDG|APCH|APPR|AND|OR|IN USE))"
+_MORE = (rf"(?:{_SEP}(?:{_KEY}\s*)?{_ONE}|{_AND_SIDE}|\s+(?:{_KEY}\s*{_ONE}|{_NUM}[LRC]\b|{_NUM}{_END}))*")
+_LIST = re.compile(rf"(?:\b{_KEY}(?:\s+IN\s+USE)?[\s,]*{_KEYED}|(?<![\w/.]){_NUM}[LRC]\b){_MORE}")
+# A number without a letter or "RWY" counts only right after a cue word or
+# an approach type: "VIS 10", "DEP 27".
+_BARE = re.compile(rf"{_NUM}{_END}{_MORE}")
+_ITEM = re.compile(rf"(?P<n>{_NUM})\s?(?P<s>LEFT|RIGHT|CENTER|[LRC])?\b|(?<=[\s/,&])(?P<only>LEFT|RIGHT|CENTER|[LRC])\b")
 _JOIN = re.compile(r"\s*(AND|OR|/|&)\s*")
 _HEADER = re.compile(r"\s*(ATIS|INFO)")
 _SENTENCE = re.compile(r"\.(?!\d)|;|\n")
+# Between an approach type and its runway: "ILS Z RWY 9", "ILS TO RWYS, 13R".
+_GAP = re.compile(r"(?:\s+(?:TO|[W-Z]|APCHS?|APPROACH(?:ES)?)\b)*[\s,]*")
+# Spacing slips seen in real broadcasts: "RUNWAY 3 4 LEFT", "R Y 14".
+_FIXES = [(re.compile(r"\bR Y\b"), "RY"),
+          (re.compile(rf"\b({_KEY}) ([0-3]) (\d)\b"), r"\1 \2\3")]
 
 
 def empty():
@@ -81,7 +90,7 @@ def _runways(text):
     for m in _ITEM.finditer(text):
         if m["only"]:
             if last:
-                out.append((last + m["only"], False))
+                out.append((re.match(r"\d+", last)[0] + m["only"][0], False))
             continue
         last = str(int(m["n"]))
         slash = prev_end is not None and text[prev_end:m.start()].strip() == "/"
@@ -106,7 +115,10 @@ def parse(text, patterns=None):
         "approaches": [{"runway": "27L", "types": ["ILS", "VISUAL"]}]}
     Runway names have no leading zero; empty lists mean "not recognized"."""
     p, out, types = _compile(patterns), empty(), {}
-    for part in _SENTENCE.split((text or "").upper()):
+    text = re.sub(r"[ \t]+", " ", (text or "").upper())
+    for rx, fixed in _FIXES:
+        text = rx.sub(fixed, text)
+    for part in _SENTENCE.split(text):
         if not p["exclude"].search(part):
             _sentence(part, p, out, types)
     out["approaches"] = [{"runway": r, "types": t} for r, t in types.items()]
@@ -114,22 +126,25 @@ def parse(text, patterns=None):
 
 
 def _sentence(part, p, out, types):
-    groups = [(m.start(), m.end(), "rwy", _runways(m[0])) for m in _LIST.finditer(part)]
-    if not groups:
+    cues = [(m.start(), m.end(), "cue", role) for role in ("arrival", "departure")
+            for m in p[role].finditer(part)
+            if not _HEADER.match(part, m.end())]   # "ATL ARR INFO K", "DEP ATIS"
+    kinds = [(m.start(), m.end(), "type", name)
+             for name, rx in p["approaches"].items() for m in rx.finditer(part)]
+    lists = {m.start(): m for m in _LIST.finditer(part)}
+    for _, end, _, _ in cues + kinds:
+        m = _BARE.match(part, len(part) - len(part[end:].lstrip()))
+        if m and m.start() > end and m.start() not in lists:
+            # A list found inside this longer one is part of it.
+            lists = {k: v for k, v in lists.items() if not m.start() < k < m.end()}
+            lists[m.start()] = m
+    if not lists:
         return
-    marks = list(groups)
-    for role in ("arrival", "departure"):
-        marks += [(m.start(), m.end(), "cue", role) for m in p[role].finditer(part)
-                  if not _HEADER.match(part, m.end())]   # "ATL ARR INFO K", "DEP ATIS"
-    starts = {g[0] for g in groups}
-    for name, rx in p["approaches"].items():
-        for m in rx.finditer(part):
-            marks.append((m.start(), m.end(), "type", name))
-            # "ILS RWY 28R" is an arrival even without a cue word, or after
-            # "DEPG RWY 1L"; "RNAV DEPARTURES" or "RNAV OFF THE GROUND" isn't.
-            gap = re.compile(r"\s*").match(part, m.end()).end()
-            if gap in starts:
-                marks.append((m.start(), m.end(), "cue", "arrival"))
+    marks = [(m.start(), m.end(), "rwy", _runways(m[0])) for m in lists.values()] + cues + kinds
+    # "ILS RWY 28R" is an arrival even without a cue word, or after
+    # "DEPG RWY 1L"; "RNAV DEPARTURES" or "RNAV OFF THE GROUND" isn't.
+    marks += [(start, end, "cue", "arrival") for start, end, _, _ in kinds
+              if _GAP.match(part, end).end() in lists]
     marks.sort(key=lambda m: (m[0], m[1]))
 
     roles, cue_end = set(), None

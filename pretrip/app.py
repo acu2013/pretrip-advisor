@@ -199,11 +199,11 @@ table.apps{border-collapse:collapse;font-size:.85rem}table.apps td,table.apps th
   {% for n in all_list %}<pre>{{ n.number }} {{ n.text }}{% if n.text in hid %} <span class="note">(hidden: {{ hid[n.text] }})</span>{% endif %}</pre>{% endfor %}</details>{% endif %}
 {% endmacro %}
 {% macro atis_block(apt, what, a) %}
-  <div>D-ATIS {{ apt }} ({{ what }}): {% if a.status != 'ok' %}<span class="note">{{ a.note }}</span></div>{% else %}<b>{{ a.letter or '?' }}</b> {{ a.time or 'time unknown' }}
+  <div>D-ATIS {{ apt }} ({{ what }}): {% if a.status != 'ok' %}<span class="note">{{ a.note }}</span></div>{% else %}<b>{{ a.letter or '?' }}</b> {{ a.time or 'time unknown' }}{% if a.old %} <span class="warn">OLD, issued {{ a.old }} ago</span>{% endif %}
   <span class="note">(fetched {{ ago(a.fetched) }} ago{% if a.note %}; {{ a.note }}{% endif %})</span></div>
   {% set types = {} %}{% for x in a.runways.approaches %}{% set _ = types.update({x.runway: x.types|join('/')}) %}{% endfor %}
-  <div class="note">&nbsp; Landing: {% for r in a.runways.arrivals %}<b>{{ r }}</b>{% if types.get(r) %} ({{ types[r] }}){% endif %}{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %}
-  &middot; Departing: {% for r in a.runways.departures %}<b>{{ r }}</b>{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %}</div>
+  <div class="note">&nbsp; {% if a.kind != 'departure' or a.runways.arrivals %}Landing: {% for r in a.runways.arrivals %}<b>{{ r }}</b>{% if types.get(r) %} ({{ types[r] }}){% endif %}{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %} &nbsp; {% endif %}
+  {% if a.kind != 'arrival' or a.runways.departures %}Departing: {% for r in a.runways.departures %}<b>{{ r }}</b>{{ ', ' if not loop.last }}{% else %}not recognized{% endfor %}{% endif %}</div>
   <pre>{{ a.text }}</pre>{% endif %}
 {% endmacro %}
 <h1>Pre-trip advisor</h1>
@@ -311,8 +311,8 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
 {% endfor %}</pre>
   <div class="note">Shaded: groups in the ETA window, each by its own values (1-2-3 rule). Grey: outside the window.</div>
   {% else %}<pre>{{ r.taf_raw }}</pre>{% endif %}{% endif %}
-  {% if r.atis %}{{ atis_block(l.dest, 'destination', r.atis.destination) }}{{ atis_block(l.origin, 'departure', r.atis.departure) }}
-  <div class="note">D-ATIS from <a href="https://atisrelay.com">ATIS Relay</a> (atisrelay.com), current broadcast, not a forecast. Supplemental only, never the sole source: runways are read from the text by pattern, confirm on frequency.</div>{% endif %}
+  {% if r.atis and atis_source %}{{ atis_block(l.dest, 'destination', r.atis.destination) }}{{ atis_block(l.origin, 'departure', r.atis.departure) }}
+  <div class="note">D-ATIS from <a href="{{ atis_source.site }}">{{ atis_source.name }}</a> (its terms: "{{ atis_source.disclaimer }}"). Supplemental only, never the sole source: current broadcast, not a forecast, and the runways are read from the text by pattern. Confirm on frequency.</div>{% endif %}
   {{ notam_block(l.dest, l.dest, 'ETA', r.notam_status, r.notams, r.notams_hidden, r.notams_all, r.notams_total, r.notams_pulled) }}
   {% set o = r.origin %}{% if o %}
   {{ notam_block(l.origin, l.origin ~ ' (departure, ' ~ o.window[0].strftime('%H%MZ') ~ '-' ~ o.window[1].strftime('%H%MZ') ~ ')', 'departure', o.status, o.notams, o.hidden, o.all, o.total, o.pulled) }}
@@ -365,7 +365,7 @@ def index():
     # A failed fetch is already described in the freshness lines.
     error = state["error"] if state["error"] != state["fetch_error"] else None
     return render_template_string(PAGE, items=items, **approach_context(c), freshness=Markup(freshness.html(state, lock, now)), error=error,
-                                  notam_info=notam_info(), ago=_ago, **taf_context(c), version=version.get(),
+                                  notam_info=notam_info(), ago=_ago, atis_source=datis.source(c), **taf_context(c), version=version.get(),
                                   pending=[p[1:] if len(p) == 4 and p[0] in "KP" else p for p in pending],
                                   pending_seconds=pending_seconds(pending),
                                   pending_wait=notam_store.fmt_wait(pending_seconds(pending)),

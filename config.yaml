@@ -447,16 +447,17 @@ atc:
     - 'TRANSIENT GA'
 
 atis:
-  # D-ATIS (current broadcast) for both airports from atisrelay.com. Needs a
-  # free key in ATIS_RELAY_API_KEY; without one nothing is asked. For
-  # information only: it changes no alternate or NOTAM result and never
-  # holds an alert. This block is optional, these are the defaults.
+  # D-ATIS (current broadcast) for both airports from a third-party
+  # service. For information only: it changes no alternate or NOTAM result
+  # and never holds an alert. This block is optional, these are the defaults.
   enabled: true
+  provider: atisinfo           # atis.info, no key needed (the only one so far)
   in_alert: true               # one ATIS line under each airport's weather
   within_hours: 12             # only for legs departing sooner than this
   cache_minutes: 10            # ask again for an airport after this long
   no_datis_minutes: 60         # same, for an airport that had no D-ATIS
   keep_on_failure_minutes: 90  # if asking fails, show the last copy this long
+  old_after_minutes: 90        # an ATIS issued longer ago than this is marked OLD
   timeout_seconds: 5
   # How runways and approaches are found in the text (regular expressions,
   # upper case). Set only the ones you want to change; the defaults are at

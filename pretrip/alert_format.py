@@ -221,12 +221,13 @@ def _label(m, which):
 
 
 def _atis_line(rep, where):
-    """" ATIS B 1656Z: landing 27L (ILS), 32" for the destination,
-    "...: departing 4R" for the departure airport. Nothing without D-ATIS."""
+    """" ATIS B 1656Z (supplemental): landing 27L (ILS), 32" for the
+    destination, "...: departing 4R" for the departure airport. Nothing without D-ATIS."""
     a = (rep.get("atis") or {}).get(where)
     if not a or a["status"] != "ok" or not rep.get("atis_in_alert", True):
         return []
     head = " ".join(x for x in ("ATIS", a["letter"], a["time"]) if x)
+    head += f" ({a['old']} OLD, supplemental)" if a.get("old") else " (supplemental)"
     rw = a["runways"]
     if where == "departure":
         verb, items = "departing", rw["departures"]
