@@ -11,11 +11,15 @@ time as the schedule changes.
    - before the alert went out: the snapshot is thrown away and the leg
      starts over with the new time, so there is still just one alert.
    - after it went out: the leg is re-checked right away. If nothing
-     significant changed since the last full alert (see changes()), a
+X
      one-line message says so; otherwise a full alert goes out. The new
      time becomes the reference.
 4. If that re-check was done long before the new departure, the leg gets
    one more at the usual lead time (recheck.repeat_if_early_minutes).
+5. From the alert until watch.stop_before_departure_minutes (15) before
+   departure the leg is checked every watch.every_minutes (5). A short
+   message goes out only if something significant changed since the last
+   message; otherwise nothing is sent.
 
 Legs are matched to their record by flight number, city pair and nearest
 departure time, so a changed time never looks like a new flight. Records
@@ -25,10 +29,9 @@ moves on once its message was really sent, so a failed send is retried.
 import json
 import logging
 import os
-import re
 from datetime import datetime, timedelta, timezone
 
-from . import alert_format, takeoff, weather
+from . import alert_format, significant
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ DEFAULTS = {
     "snapshot_minutes": 70,
     "departure_tolerance_minutes": {"early": 10, "late": 10},
     "recheck": {"atc_increase_minutes": 15, "repeat_if_early_minutes": 30},
+    "watch": {"enabled": True, "every_minutes": 5, "stop_before_departure_minutes": 15, "notam_minutes": 15},
 }
 # A schedule entry this far from a known departure is another flight.
 MATCH_WITHIN = timedelta(hours=12)
@@ -44,7 +48,27 @@ KEEP_AFTER_DEPARTURE = timedelta(hours=36)
 # NOTAMs for a re-check must be pulled no longer than this before the need arose.
 RECHECK_NOTAM_AGE = timedelta(minutes=5)
 
-SNAPSHOT, SEND, RECHECK, REPEAT = "snapshot", "send", "recheck", "repeat"
+# The last look before departure may start this late (a slow round before it).
+WATCH_GRACE = timedelta(minutes=2)
+
+SNAPSHOT, SEND, RECHECK, REPEAT, WATCH = "snapshot", "send", "recheck", "repeat", "watch"
+
+
+def _watch_settings(w):
+    """The `watch` settings, None when it is off. A value that can't be used
+    gives the default: it must not get in the way of the alert itself."""
+    w = {"enabled": w} if isinstance(w, bool) else w if isinstance(w, dict) else {}
+    if w.get("enabled") is False:
+        return None
+
+    def minutes(k, least):
+        try:
+            return timedelta(minutes=max(least, float(w[k])))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return timedelta(minutes=DEFAULTS["watch"][k])
+
+    return {"every": minutes("every_minutes", 1), "stop": minutes("stop_before_departure_minutes", 0),
+            "notam_age": minutes("notam_minutes", 0)}
 
 
 def settings(a):
@@ -70,76 +94,8 @@ def settings(a):
         "atc_increase": float(get(a.get("recheck"), "atc_increase_minutes", dr["atc_increase_minutes"])),
         "repeat_if_early": timedelta(minutes=float(
             get(a.get("recheck"), "repeat_if_early_minutes", dr["repeat_if_early_minutes"]))),
+        "watch": _watch_settings(a.get("watch")),
     }
-
-
-# ----- what counts as a significant change ----------------------------------
-
-def _alternate(status, required, unknown, exempt=None):
-    if status == required:
-        return "Y"
-    if status in (None, unknown):
-        return "?"
-    return "N (exemption)" if exempt and status == exempt else "N"
-
-
-def _flagged(items):
-    return sorted({" ".join(n["text"].split()) for n in items or []
-                   if n.get("severity", "alert") == "alert"})
-
-
-def signature(rep):
-    """The significant items of a check, in a form that can be saved."""
-    t = rep.get("takeoff") or {}
-    leg = rep["leg"]
-    return {
-        "taf": {leg.dest: rep.get("taf_raw"), leg.origin: t.get("taf_raw")},
-        "takeoff_alternate": _alternate(t.get("status"), takeoff.REQUIRED, takeoff.UNKNOWN),
-        "destination_alternate": _alternate((rep.get("wx") or {}).get("status"), weather.ALT,
-                                            weather.UNKNOWN, weather.EXEMPT),
-        "notams": {leg.dest: _flagged(rep.get("notams")),
-                   leg.origin: _flagged((rep.get("origin") or {}).get("notams"))},
-        "atc": {apt: [[e["type"], e["details"]] for e in evs]
-                for apt, evs in (rep.get("atc") or {}).items()},
-    }
-
-
-_DURATION = re.compile(r"(?:(\d+)\s*(?:hours?|hrs?)\b)?(?:\s*(?:and\s+)?(\d+)\s*(?:minutes?|mins?)\b)?", re.I)
-
-
-def _longest_delay(details):
-    """The longest delay named in an ATC entry, in minutes (0 if none)."""
-    return max((int(h or 0) * 60 + int(m or 0) for h, m in _DURATION.findall(details)), default=0)
-
-
-def changes(old, new, atc_increase=15):
-    """Significant changes from one signature to the next, as short texts:
-    a new TAF, a changed alternate requirement (from any cause, METARs
-    included), a newly flagged NOTAM, a new ATC delay or one that grew by
-    `atc_increase` minutes. Things that went away are not listed, except
-    for an alternate that is no longer required."""
-    out = []
-    for apt, raw in new["taf"].items():
-        if raw and raw != old["taf"].get(apt):
-            out.append(f"new TAF {apt}")
-    for k, label in (("takeoff_alternate", "takeoff alternate"),
-                     ("destination_alternate", "destination alternate")):
-        if new[k] != old[k]:
-            out.append(f"{label} required {old[k]} to {new[k]}")
-    for apt, texts in new["notams"].items():
-        n = len(set(texts) - set(old["notams"].get(apt) or []))
-        if n:
-            out.append(f"{n} new flagged NOTAM{'s' if n > 1 else ''} {apt}")
-    for apt, evs in new["atc"].items():
-        before = {}
-        for kind, details in old["atc"].get(apt) or []:
-            before[kind] = max(before.get(kind, 0), _longest_delay(details))
-        for kind, details in evs:
-            if kind not in before:
-                out.append(f"new ATC {apt} {kind}")
-            elif _longest_delay(details) - before[kind] >= atc_increase:
-                out.append(f"longer ATC {apt} {kind}")
-    return list(dict.fromkeys(out))
 
 
 def missing(rep):
@@ -174,7 +130,8 @@ class Tracker:
     dep         departure time last seen in the schedule
     base        reference departure of the last message; None = none sent yet
     checked_at  when the check behind that message was made
-    signature   significant items of the last full alert
+    signature   significant items as of the last message (significant.py)
+    watched     when the leg was last looked at by the watch
     notified    a message was really sent (not held back by send: issues)
     outbox      a finished message waiting for its send time
     moved_from  original departure, if it moved before the first alert
@@ -210,7 +167,7 @@ class Tracker:
     def _new(self, leg):
         r = {"flight": leg.flight, "origin": leg.origin, "dest": leg.dest, "test": _is_test(leg),
              "dep": _iso(leg.dep), "base": None, "checked_at": None, "signature": None,
-             "notified": False, "outbox": None, "moved_from": None, "need_at": None}
+             "notified": False, "outbox": None, "moved_from": None, "need_at": None, "watched": None}
         self.records.append(r)
         return r
 
@@ -280,7 +237,26 @@ class Tracker:
         at = _dt(r["base"]) - s["lead"]
         if at - _dt(r["checked_at"]) > s["snapshot"] - s["lead"] + s["repeat_if_early"]:
             return REPEAT, at
-        return None
+        return self._next_look(leg, r, s, now)
+
+    @staticmethod
+    def _next_look(leg, r, s, now):
+        """(WATCH, time) of the look that is due or comes next, or None.
+        Looks are a fixed interval apart from the alert time; missed ones
+        are skipped, and one is not needed right after another check."""
+        w = s["watch"]
+        if not w:
+            return None
+        start, end = _dt(r["base"]) - s["lead"], leg.dep - w["stop"]
+        if end < start or now > end + WATCH_GRACE:
+            return None
+        if now < start:
+            return WATCH, start
+        slot = start + (min(now, end) - start) // w["every"] * w["every"]
+        if slot > max(_dt(t) for t in (r["checked_at"], r.get("watched")) if t):
+            return WATCH, slot
+        slot += w["every"]
+        return (WATCH, slot) if slot <= end else None
 
     # ----- results -----
 
@@ -292,7 +268,7 @@ class Tracker:
         if not r:
             r = self._new(leg)
             self.by_key[(leg.key, _is_test(leg))] = r
-        sig = signature(rep)
+        sig = significant.signature(rep)
         lead, short = [], False
         if action == SNAPSHOT:
             send_at = leg.dep - s["lead"]
@@ -303,7 +279,8 @@ class Tracker:
             shift = leg.dep - _dt(r["base"])
             lead = [self._moved(leg, r["base"]) + ", re-checked" if action == RECHECK else
                     f"Re-checked {s['lead'].total_seconds() / 60:.0f} min before the new departure"]
-            what = changes(r["signature"], sig, s["atc_increase"]) if r["signature"] else []
+            what = [c["label"] for c in significant.diff(r["signature"], sig, leg, significant.rules(a),
+                                                         s["atc_increase"])] if r["signature"] else []
             short = bool(r["signature"]) and not what and not stale and not missing(rep)
             if what:
                 lead.append("Changed: " + ", ".join(what))
@@ -325,8 +302,32 @@ class Tracker:
             "title": title, "body": body, "priority": prio, "tags": tags,
             "markdown": alert_format.is_markdown(a), "dep": _iso(leg.dep), "send_at": _iso(send_at),
             "checked_at": _iso(now), "wanted": wanted,
-            # Compare the next re-check with what the last full alert said.
-            "signature": r["signature"] if short else sig}
+            # Compare the next check with what this message says.
+            "signature": significant.merge(r["signature"], sig, s["atc_increase"]) if r["signature"] else sig}
+        self.save()
+
+    def look(self, leg, rep, a, now, send):
+        """Compare a check made by the watch with the last message and send
+        what changed, if anything. Returns the labels of the changes. Raises
+        if sending fails; the next tick then looks again."""
+        s, r = settings(a), self.record(leg)
+        old, sig = r["signature"], significant.signature(rep)
+        found = []
+        if old:   # else nothing to compare with yet (sent by an old version)
+            sig = significant.carry_over(old, sig, leg)
+            found = significant.diff(old, sig, leg, significant.rules(a), s["atc_increase"])
+            sig = significant.merge(old, sig, s["atc_increase"])
+        if found:
+            title, body, prio, tags = alert_format.update(rep, found, a, now)
+            send(title, body, priority=prio, tags=tags, markdown=alert_format.is_markdown(a))
+            r["notified"] = True
+        r.update(signature=sig, watched=_iso(now))
+        self.save()
+        return [c["label"] for c in found]
+
+    def looked(self, leg, now):
+        """Note a look that failed, so the next one waits its turn."""
+        self.record(leg)["watched"] = _iso(now)
         self.save()
 
     @staticmethod
@@ -363,5 +364,6 @@ class Tracker:
             return (f"Alert locked: checked {_dt(o['checked_at']):%H%MZ} for the {_dt(o['dep']):%H%MZ} "
                     f"departure, goes out {_dt(o['send_at']):%H%MZ}.")
         if r["base"]:
-            return f"Alerted: checked {_dt(r['checked_at']):%H%MZ} for the {_dt(r['base']):%H%MZ} departure."
+            seen = f" Last looked for changes {_dt(r['watched']):%H%MZ}." if r.get("watched") else ""
+            return f"Alerted: checked {_dt(r['checked_at']):%H%MZ} for the {_dt(r['base']):%H%MZ} departure.{seen}"
         return None

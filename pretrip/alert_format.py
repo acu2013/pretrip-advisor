@@ -28,7 +28,7 @@ after an empty line when the layout uses blanks.
 import re
 from datetime import datetime, timezone
 
-from . import airports, datis, notams, takeoff, weather
+from . import airports, datis, notams, significant, takeoff, weather
 
 BLANK = "blank"
 DEFAULT_LINES = [
@@ -282,6 +282,12 @@ def _dep_wx(rep, m):
     return out + _atis_line(rep, "departure")
 
 
+def _notam_line(n, m):
+    mark = CLOSED_MARK if n.get("closure") else ""
+    cats = ", ".join(c.replace("_", " ") for c in n["categories"])
+    return f" {mark}[{cats}] {_cut(n['text'], m['notam_chars'])}"
+
+
 class NotamSection:
     """Flagged NOTAM one-liners for one airport; `keep` can be lowered to
     make the message fit, the rest become '+N more, see page'."""
@@ -305,9 +311,7 @@ class NotamSection:
         head = f"{self.label} NOTAMs" + (f" (pulled {self.pulled})" if self.pulled else "") + ":"
         out = [head + ("" if self.flagged else " none flagged")]
         for n in self.flagged[:self.keep]:  # already in priority order
-            mark = CLOSED_MARK if n.get("closure") else ""
-            cats = ", ".join(c.replace("_", " ") for c in n["categories"])
-            out.append(f" {mark}[{cats}] {_cut(n['text'], self.m['notam_chars'])}")
+            out.append(_notam_line(n, self.m))
         more = len(self.flagged) - self.keep
         extra = []
         if more:
@@ -398,10 +402,67 @@ def body(rep, cfg=None, lead=()):
         s.keep -= 1
         text = render()
     if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
-        cut = text.encode("utf-8")[:limit - 30].decode("utf-8", "ignore")
-        end = "  \n\\(truncated, see page\\)" if m["_md"] else "\n(truncated, see page)"
-        text = cut.rsplit("\n", 1)[0] + end
+        text = _truncate(text, limit, m["_md"])
     return text
+
+
+def _truncate(text, limit, markdown):
+    cut = text.encode("utf-8")[:limit - 30].decode("utf-8", "ignore")
+    end = "  \n\\(truncated, see page\\)" if markdown else "\n(truncated, see page)"
+    return cut.rsplit("\n", 1)[0] + end
+
+
+def _changed(c, rep, m):
+    """The lines for one change from significant.diff()."""
+    leg, apt, kind = rep["leg"], c["apt"], c["kind"]
+    if kind == "new_taf":
+        if apt == leg.dest:
+            raw, periods, which = rep["taf_raw"], (rep.get("weather") or {}).get("periods"), "ETA"
+        else:
+            raw, periods, which = rep["takeoff"]["taf_raw"], rep["takeoff"].get("taf_periods"), "dep"
+        groups = _taf_window(raw, periods)
+        return [f"New TAF {apt}:", f" {_label(m, which)} {groups}" if groups else f" {_cut(raw, 300)}"]
+    if kind in ("takeoff_alternate", "destination_alternate"):
+        line = (_takeoff_yn if kind == "takeoff_alternate" else _dest_yn)(rep, m)[0]
+        return [f"{line}, was {c['was']}"]
+    if kind == "new_flagged_notam":
+        items = (rep.get("origin") or {}).get("notams") if apt == leg.origin else rep.get("notams")
+        keep = int(m["max_notams_per_airport"])
+        out = [f"New flagged NOTAMs {apt}:"]
+        new = [n for n in _alert_notams(items) if significant.notam_key(n) in c["new"]]
+        out += [_notam_line(n, m) for n in new[:keep]]
+        return out + ([f" (+{len(new) - keep} more, see page)"] if len(new) > keep else [])
+    if kind in ("new_atc_delay", "longer_atc_delay"):
+        word = "New" if kind == "new_atc_delay" else "Longer"
+        return [f"{word} ATC {apt}: " + "; ".join(_cut(f"{t} {d}", m["atc_chars"]) for t, d in c["new"])]
+    if kind.startswith("atis"):
+        a = rep["atis"]["destination" if apt == leg.dest else "departure"]
+        return [f"{c['label']} ({' '.join(x for x in ('ATIS', a['letter'], a['time']) if x)}, supplemental)"]
+    if kind == "new_metar":
+        return [f"New METAR {apt}:", f" {rep['metar'] if apt == leg.dest else rep['takeoff']['metar']}"]
+    return [c["label"][0].upper() + c["label"][1:]]
+
+
+def update(rep, changes, cfg, now):
+    """(title, text, priority, tags) of the short message about significant
+    changes found between the alert and departure."""
+    m = settings(cfg)
+    m["_md"] = use_markdown(cfg)
+    leg = rep["leg"]
+    lines = [f"Changed since the last message (checked {now:%H%M}Z, "
+             f"{(leg.dep - now).total_seconds() / 60:.0f} min before departure):"]
+    for c in changes:
+        lines += ["", *_changed(c, rep, m)]
+    tail = [f"! {_cut(e, 200)}" for e in rep.get("errors") or []]
+    if m.get("footer"):
+        tail.append(m["footer"])
+    text = "\n".join(lines + ([""] + tail if tail else []))
+    text = _md(text) if m["_md"] else _plain(text)
+    if len(text.encode("utf-8")) > int(m["max_bytes"]):
+        text = _truncate(text, int(m["max_bytes"]), m["_md"])
+    st = "alternate_required" if any(c.get("now") == "Y" for c in changes) else "flagged"
+    what = "update, " + ", ".join(dict.fromkeys(c["short"] for c in changes))
+    return short_title(leg, what), text, m["priority"].get(st) or None, m["tags"].get(st) or None
 
 
 def status(rep):

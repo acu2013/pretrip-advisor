@@ -125,6 +125,38 @@ def parse(text, patterns=None):
     return out
 
 
+# "RWY 27L, 9R CLSD", but not "TWY K BTN RWY 31R AND E1 CLSD", "LAST 500 FT
+# OF RWY 9 CLSD" or "RWY 9R HOLDING PAD CLSD".
+_SHUT = re.compile(r"[\s,]*(?:(?:IS|ARE|NOW)\s+)*(?:CLSD|CLOSED)\b")
+_NOT_ALL = re.compile(r"\b(TWYS?|TAXIWAYS?|TXWYS?|RAMPS?|APRONS?|BTN|BETWEEN|FIRST|LAST|PART|PORTION|NOT)\b")
+_SHUT_WORD = re.compile(r"\b(?:CLSD|CLOSED)\b")
+
+
+def strip_name(end):
+    """The runway with both ends, lowest first: "22R" -> "4L/22R"."""
+    n, side = int(re.match(r"\d+", end)[0]), end.lstrip("0123456789")
+    other = f"{(n + 17) % 36 + 1}{ {'L': 'R', 'R': 'L'}.get(side, side) }"
+    return "/".join(sorted((f"{n}{side}", other), key=lambda e: int(re.match(r"\d+", e)[0])))
+
+
+def closures(text):
+    """Runways the ATIS says are closed: ["4L/22R"], sorted."""
+    text = re.sub(r"[ \t]+", " ", (text or "").upper())
+    for rx, fixed in _FIXES:
+        text = rx.sub(fixed, text)
+    out = set()
+    for part in _SENTENCE.split(text):
+        for m in _LIST.finditer(part):
+            if not _SHUT.match(part, m.end()):
+                continue
+            # What this closure is about starts after the one before it.
+            before = max((c.end() for c in _SHUT_WORD.finditer(part, 0, m.start())), default=0)
+            if not _NOT_ALL.search(part, before, m.start()):
+                out.update(strip_name(str(int(i["n"])) + (i["s"] or "")[:1])
+                           for i in _ITEM.finditer(m[0]) if i["n"])
+    return sorted(out, key=lambda r: (int(re.match(r"\d+", r)[0]), r))
+
+
 def _sentence(part, p, out, types):
     cues = [(m.start(), m.end(), "cue", role) for role in ("arrival", "departure")
             for m in p[role].finditer(part)

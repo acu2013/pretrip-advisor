@@ -336,6 +336,30 @@ def prefetch(icao, serves_until):
     return _nms_fetch(icao, sched=True, force=True, serves_until=serves_until)
 
 
+def refresh(icaos, max_age):
+    """Pull airports whose NOTAMs are older than max_age seconds, as far as
+    the rate limit allows right now (slots reserved for alerts stay free).
+    Never raises or waits long: the others keep their copy until a later
+    call. Used while watching a leg. Only for the NMS provider."""
+    if provider() != "nms":
+        return
+    retry = store.settings()["retry_after_failure_seconds"]
+    entries = {i.upper(): store.cache.get(i) or {} for i in icaos}
+    for icao, e in sorted(entries.items(), key=lambda x: x[1].get("fetched") or 0):
+        now = time.time()
+        if now - (e.get("fetched") or 0) < max_age or now - (e.get("error_at") or 0) < retry:
+            continue
+        try:
+            wait = store.limiter.wait_time()
+            if 0 < wait <= SHORT_WAIT_SECONDS:
+                _sleep(wait + 0.05)
+            _nms_fetch(icao, force=True, serves_until=e.get("serves_until") or 0)
+        except RateLimited:
+            return
+        except Exception as err:  # recorded in the cache; the old copy stays
+            log.warning("NOTAM refresh failed for %s: %s", icao, err)
+
+
 def fetch(icao):
     """Return a list of raw NOTAM records (dicts) for an airport."""
     p = provider()

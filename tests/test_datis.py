@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from pretrip import alert_format, atis_parse, checks, datis, tracker
+from pretrip import alert_format, atis_parse, checks, datis, significant
 from test_alert_format import rep  # noqa: F401  (a full sample report)
 from test_app import add, client  # noqa: F401
 
@@ -262,7 +262,7 @@ def test_only_asked_when_wanted(monkeypatch):
 
 
 def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
-    before, sig = alert_format.body(rep), tracker.signature(rep)
+    before, sig = alert_format.body(rep), significant.signature(rep)
     rep["atis"] = {"destination": datis.report("KRSW", "arrival", {}),
                    "departure": datis.report("KATL", "departure", {})}
     lines = alert_format.body(rep).split("\n")
@@ -270,7 +270,7 @@ def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
     assert [x for x in lines if "ATIS" in x] == new
     assert lines.index(new[0]) > lines.index("RSW Weather:")
     assert "\n".join(x for x in lines if x not in new) == before
-    assert tracker.signature(rep) == sig
+    assert {**significant.signature(rep), "atis": {}} == sig
     assert alert_format.title(rep) and not rep["errors"]
     rep["atis"]["destination"]["freshness"] = datis.EXPIRED
     assert " ATIS B 0754Z, EXPIRED at 0800Z (supplemental): landing" in alert_format.body(rep)
