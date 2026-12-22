@@ -452,7 +452,7 @@ atis:
   # and never holds an alert. This block is optional, these are the defaults.
   enabled: true
   provider: atisinfo           # atis.info, no key needed (the only one so far)
-  in_alert: true               # one ATIS line under each airport's weather
+  in_alert: true               # ATIS in the alert (decoded) and full message (whole text)
   within_hours: 12             # only for legs departing sooner than this
   cache_minutes: 10            # ask again for an airport after this long
   no_datis_minutes: 60         # same, for an airport that had no D-ATIS

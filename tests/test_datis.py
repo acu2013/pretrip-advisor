@@ -71,6 +71,8 @@ def api(monkeypatch):
     ("NO CAT 3 RUNWAY 30", [], []),
     ("RWY 35L CONDITION CODE 5 5 5 AT 1300Z", [], []),
     ("LDA RWY 12 TO HOLD SHORT OF RWY 9 IS 8100FT", [], []),
+    # ORD, 2026-12-22: 28C was closed.
+    ("ARR EXP ILS RWY 27C APCH, ILS RWY 27R APCH. RWY 28C ARR PLAN TO H/S OF TWY Z, 9 THSD FT AVBL", ["27C", "27R"], []),
 ])
 def test_runways(text, arr, dep):
     out = atis_parse.parse(text)
@@ -266,19 +268,21 @@ def test_alert_line_and_nothing_else_changes(rep, api):  # noqa: F811
     rep["atis"] = {"destination": datis.report("KRSW", "arrival", {}),
                    "departure": datis.report("KATL", "departure", {})}
     lines = alert_format.body(rep).split("\n")
-    new = [" ATIS B 0754Z, Current at 0800Z (supplemental): landing 27L (ILS)", " ATIS B 0754Z, Current at 0800Z (supplemental): departing 4R, 9"]
-    assert [x for x in lines if "ATIS" in x] == new
+    # The whole broadcast at both airports.
+    head = " ATIS B 0754Z, Current at 0800Z (supplemental):"
+    new = [head, " " + rep["atis"]["destination"]["text"]]
+    assert [x for x in lines if "ATIS" in x] == new * 2
     assert lines.index(new[0]) > lines.index("RSW Weather:")
     assert "\n".join(x for x in lines if x not in new) == before
     assert {**significant.signature(rep), "atis": {}} == sig
     assert alert_format.title(rep) and not rep["errors"]
     rep["atis"]["destination"]["freshness"] = datis.EXPIRED
-    assert " ATIS B 0754Z, EXPIRED at 0800Z (supplemental): landing" in alert_format.body(rep)
+    assert " ATIS B 0754Z, EXPIRED at 0800Z (supplemental):\n" in alert_format.body(rep)
     rep["atis_in_alert"] = False
     assert alert_format.body(rep) == before
     rep["atis_in_alert"] = True
     rep["atis"]["destination"].update(status="unavailable", note="x")
-    assert new[0] not in alert_format.body(rep)
+    assert alert_format.body(rep).count(head) == 1
 
 
 def test_page(client, monkeypatch):  # noqa: F811

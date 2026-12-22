@@ -19,7 +19,7 @@ DEFAULTS = {
     "both": r"\b(IN USE|ACTIVE)\b",
     # A sentence matching this is skipped.
     "exclude": (r"\b(CLSD|CLOSED|CLOSURE|OTS|U/S|OUT OF SERVICE|INOP\w*|UNUSABLE|UNAVBL|NOT AVBL|NOT AVAILABLE|"
-                r"UNAVAILABLE|NOT AUTHORIZED|HOLD(ING)? SHORT|CROSS(ING)?|WIND ?SHEAR|LLWS|MICROBURST|PIREPS?|"
+                r"UNAVAILABLE|NOT AUTHORIZED|HOLD(ING)? SHORT|H/S|CROSS(ING)?|WIND ?SHEAR|LLWS|MICROBURST|PIREPS?|"
                 r"BRAKING|FICON|RWYCC|CONDITION CODES?|RVR|PAPI|VASI|REIL|MALSR|ALSF\S*|BIRDS?|CRANES?|NO CAT)\b"),
     # Name shown: pattern. Checked in this order.
     "approaches": {

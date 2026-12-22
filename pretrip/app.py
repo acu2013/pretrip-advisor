@@ -541,7 +541,10 @@ def full_message(leg_id):
 
 
 def send_full(message):
-    alerts.send(message["title"], message["body"], config.load()["alerts"], markdown=message["markdown"])
+    a, texts = config.load()["alerts"], message["bodies"]
+    for i, text in enumerate(texts, 1):
+        part = f" ({i}/{len(texts)})" if len(texts) > 1 else ""
+        alerts.send(message["title"] + part, text, a, markdown=message["markdown"])
 
 
 def main():

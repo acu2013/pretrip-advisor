@@ -52,11 +52,11 @@ def test_nothing_significant(w):
     assert lines[0].startswith("DL1736 ATL-RSW  Dep ")
     at = f"{w.dep0 - 90 * MIN:%H%MZ}"
     assert [x for x in lines[1:] if x and "ATIS" not in x] == [
-        "Takeoff Alternate Required: N", "Destination Alternate Required: N", "Nothing significant.",
+        "Takeoff Alternate Required: N", "Destination Alternate Required: N",
         " Departing 27R, 28", " Wind 270/10G20, A3010, 12/02",
         " RWY 27R: headwind 10G20, crosswind 0", " RWY 28: headwind 10G20, crosswind 2G3 L",
         " Landing 6 (ILS)", " Wind 090/08, A3005, 22/18", " RWY 6: headwind 7, crosswind 4 R",
-        "Planning aid only. Verify with official sources."]
+        "Nothing significant.", "Planning aid only. Verify with official sources."]
     assert f"ATL ATIS A {at}" in body and f"RSW ATIS B {at}" in body
     assert "TAF" not in body and "METAR" not in body
 
@@ -77,6 +77,63 @@ def test_significant_lines(w):
     assert " ATL ATIS: RWY 9L/27R closed" in body
     assert " RSW ATC: Ground Stop Reason: thunderstorms" in body
     assert "Nothing significant" not in body
+
+
+def test_significant_order(w):
+    """After both ATIS: departure items, an empty line, destination items,
+    each led by its ATC delays."""
+    w.atc = [dict(STOP[0], airport=a) for a in ("RSW", "ATL")]
+    w.metar = {"rawOb": "METAR X VCTS", "visib": "10+", "clouds": []}
+    w.notams = {"KRSW": [notam("RWY 06/24 CLSD")], "KATL": [notam("RWY 9L/27R CLSD")]}
+    run(w, -60)
+    groups = [g.split("\n") for g in w.sent[0][2].split("\n\n")]
+    assert [g[0].split(" ")[:2] for g in groups[2:4]] == [["ATL", "ATIS"], ["RSW", "ATIS"]]
+    assert groups[4:6] == [
+        ["Significant:", " ATL ATC: Ground Stop Reason: thunderstorms",
+         " ATL: thunderstorms around departure (VCTS)", " ATL \u26d4 CLOSED [runway closure] RWY 9L/27R CLSD"],
+        [" RSW ATC: Ground Stop Reason: thunderstorms", " RSW \u26d4 CLOSED [runway closure] RWY 06/24 CLSD"]]
+
+
+def test_only_destination_items(w):
+    w.atc = STOP
+    run(w, -60)
+    assert "\n\nSignificant:\n RSW ATC: Ground Stop Reason: thunderstorms\n\nPlanning" in w.sent[0][2]
+
+
+@pytest.mark.parametrize("markdown", [True, False])
+def test_long_full_message_is_split_not_trimmed(w, monkeypatch, markdown):
+    w.cfg["alerts"]["message"].update(markdown=markdown, max_bytes=700, notam_chars=300)
+    long = " ".join(f"WORD{i}" for i in range(150))
+    w.atis["KRSW"] = ("B", 0, RSW + " " + long)
+    w.notams["KRSW"] = [notam(f"ILS RWY {n} GP U/S " + "X" * 150) for n in range(10, 15)]
+    run(w, -60)
+    tap(w)
+    texts = w.pushed[0]["bodies"]
+    assert len(texts) > 2 and all(0 < len(t.encode()) <= 700 for t in texts)
+    words = " ".join(texts).replace("\\", "").split()
+    assert [x for x in words if x.startswith("WORD")] == long.split()
+    assert sum(x == "GP" for x in words) == 5 and "truncated" not in " ".join(texts)
+    sent = []
+    monkeypatch.setattr(alerts, "send", lambda title, body, cfg, **kw: sent.append((title, body)))
+    app.send_full(w.pushed[0])
+    n = len(texts)
+    assert [t for t, _ in sent] == [f"DL1736 ATL-RSW: NOTAMs RSW ({i}/{n})" for i in range(1, n + 1)]
+
+
+def test_full_message_has_the_whole_atis_and_one_part(w):
+    run(w, -60)
+    tap(w)
+    text, = w.pushed[0]["bodies"]
+    assert RSW.format("B", f"{w.dep0 - 90 * MIN:%H%M}") in text and ATL.format("A", f"{w.dep0 - 90 * MIN:%H%M}") in text
+
+
+def test_long_single_message_shortens_the_atis_before_notams(w):
+    w.cfg["alerts"]["compact"] = False
+    w.atis["KRSW"] = ("B", 0, RSW + " WORD" * 800)
+    w.notams["KRSW"] = [notam(f"ILS RWY {n} GP U/S") for n in range(10, 15)]
+    run(w, -60)
+    body = w.sent[0][2]
+    assert "WORD" not in body and "landing 6 (ILS)" in body and body.count("GP U/S") == 5
 
 
 def test_thunderstorm_at_departure_is_named(w):
@@ -122,7 +179,7 @@ def test_show_all_on_alert_update_and_recheck(w):
     run(w, -60)
     r = tap(w)
     assert (r.status_code, r.get_data(as_text=True)) == (200, "Sent\n")
-    full = w.pushed[0]["body"]
+    full = w.pushed[0]["bodies"][0]
     assert full.startswith(f"Full details, checked {w.dep0 - 70 * MIN:%H%M}Z\n") and "TAF KRSW NR1" in full
     assert tap(w).get_data(as_text=True) == "Already sent\n" and len(w.pushed) == 1
 
@@ -131,7 +188,7 @@ def test_show_all_on_alert_update_and_recheck(w):
     run(w, -38)
     assert len(w.sent) == 2 and "update" in w.sent[1][1]
     # Something new to show, so this tap is not a repeat. The first button gives the same.
-    assert tap(w).status_code == 200 and "Ground Stop" in w.pushed[1]["body"]
+    assert tap(w).status_code == 200 and "Ground Stop" in w.pushed[1]["bodies"][0]
     tap(w, 0)
     assert len(w.pushed) == 2
 
@@ -139,7 +196,7 @@ def test_show_all_on_alert_update_and_recheck(w):
     run(w, -36)
     assert "no significant changes" in w.sent[2][1]
     tap(w)
-    assert f"/{w.legs[0].dep:%H%M}Z" in w.pushed[2]["body"] and len({b[0]["url"] for b in w.buttons}) == 1
+    assert f"/{w.legs[0].dep:%H%M}Z" in w.pushed[2]["bodies"][0] and len({b[0]["url"] for b in w.buttons}) == 1
 
 
 def test_button_works_after_a_restart(w, monkeypatch):
@@ -157,6 +214,13 @@ def test_state_of_an_older_version_gets_an_id(w):
     w.atc = STOP
     run(w, -50)
     assert len(w.sent) == 2 and w.buttons[1]
+
+
+def test_full_message_saved_by_0_21(w):
+    run(w, -60)
+    f = w.track.records[0]["full"]
+    f["body"] = f.pop("bodies")[0]
+    assert tap(w).status_code == 200 and w.pushed[0]["bodies"] == [f["body"]]
 
 
 def test_only_the_push_route_and_only_with_the_key(w):
@@ -191,7 +255,7 @@ def test_limits(w, monkeypatch):
     assert codes == [200] * 11
     now[0] += 1
     for i in range(show_all.MAX_SENDS + 1):
-        monkeypatch.setitem(show_all.TEST_MESSAGE, "body", str(i))
+        monkeypatch.setitem(show_all.TEST_MESSAGE, "bodies", [str(i)])
         codes.append(w.client.post(path).status_code)
     assert codes[-1] == 429
 
