@@ -14,6 +14,11 @@ def _key(url, params, headers):
             tuple(sorted((headers or {}).items())))
 
 
+def clear():
+    """Forget cached answers, so the next check gets current data."""
+    _cache.clear()
+
+
 def get(url, params=None, headers=None, as_json=True):
     k = _key(url, params, headers)
     hit = _cache.get(k)

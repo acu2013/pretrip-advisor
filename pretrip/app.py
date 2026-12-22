@@ -13,7 +13,7 @@ from flask import Flask, redirect, render_template_string, request
 from markupsafe import Markup
 
 from . import airports, alert_format, alerts, approaches, checks, config, http, notams, prefetch, schedule, testflights
-from . import freshness, notam_store, version
+from . import freshness, notam_store, tracker, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
@@ -23,6 +23,7 @@ CHECK_HOURS = 36  # legs departing sooner than this get checked on the page
 state = {"legs": [], "events": [], "refreshed": None, "error": None, "error_at": None,
          "fetch_error": None, "fetch_failed_at": None}  # set while the latest schedule fetch has failed
 lock = threading.Lock()
+track = None  # tracker.Tracker once the background loop runs
 app = Flask(__name__)
 
 
@@ -75,37 +76,93 @@ def upcoming(c, now=None):
     return [l for l in legs if l.arr > now and l.dep < horizon]
 
 
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def refresh_due(c, legs, now):
+    """Whether to read the feed again: every refresh_minutes, and more often
+    while a departure is near, when the airline tends to change times."""
+    if state["refreshed"] is None:
+        return True
+    s = c["schedule"]
+    every = float(s["refresh_minutes"])
+    ahead = tracker.settings(c["alerts"])["snapshot"] + timedelta(minutes=30)
+    if any(timedelta(minutes=-60) < leg.dep - now < ahead for leg in legs):
+        every = min(every, float(s.get("refresh_minutes_near_departure") or 5))
+    return now - state["refreshed"] > timedelta(minutes=every)
+
+
+def alert_tick(c, track):
+    """Check and send whatever is due. Returns the seconds until the next
+    NOTAM pull (or 60)."""
+    a = c["alerts"]
+    now = utcnow()
+    legs = track.match(upcoming(c, now), now)
+    plans = [(leg, track.plan(leg, a, now)) for leg in legs]
+    checks_due = {id(leg): p for leg, p in plans if p and p[0] != tracker.SEND}
+    nap, waiting = 60, set()
+    if notams.provider() == "nms":
+        def timing(leg):
+            p = checks_due.get(id(leg))
+            if not p:
+                return None
+            fresh = p[1] - tracker.RECHECK_NOTAM_AGE if p[0] == tracker.RECHECK else None
+            return p[1].timestamp(), fresh.timestamp() if fresh else 0.0
+        nap, waiting = prefetch.tick(legs, c, timing)
+    hold = timedelta(minutes=float(notam_store.settings()["alert_wait_minutes"]))
+    for leg, p in plans:
+        try:
+            _handle(leg, p, c, track, leg.key in waiting, hold)
+        except Exception as e:  # one leg's failure must not stop the others
+            set_error(e)
+            log.warning("alert for %s failed, will retry: %s", leg.key, state["error"])
+    return nap
+
+
+def _handle(leg, p, c, track, waiting, hold):
+    now = utcnow()
+    if not p or now < p[1]:
+        return
+    a, action = c["alerts"], p[0]
+    if action != tracker.SEND:
+        # The latest time this check can wait for its data.
+        alert_at = leg.dep - tracker.settings(a)["lead"] if action == tracker.SNAPSHOT else p[1]
+        if waiting and now < min(alert_at + hold, leg.dep - timedelta(minutes=5)):
+            log.info("check of %s held: NOTAM pulls still coming", leg.key)
+            return
+        if action != tracker.SNAPSHOT:
+            http.clear()  # a re-check is about what changed: no cached weather or ATC
+        with notams.scheduled():
+            rep = checks.check_leg(leg, c)
+        if action == tracker.SNAPSHOT and rep["errors"] and now < alert_at:
+            log.info("snapshot of %s incomplete, trying again before the alert", leg.key)
+            return
+        track.store(leg, action, rep, a, now, stale=waiting)
+        log.info("%s of %s done", action, leg.key)
+        p = track.plan(leg, a, now)
+        if not p or p[0] != tracker.SEND or now < p[1]:
+            return
+    if track.deliver(leg, lambda title, body, **kw: alerts.send(title, body, a, **kw)):
+        log.info("alert sent for %s", leg.key)
+
+
 def loop():
-    sent = alerts.SentLog(os.path.join(os.environ.get("DATA_DIR", "data"), "alerts_sent.json"))
+    global track
+    track = tracker.Tracker(os.environ.get("DATA_DIR", "data"))
     while True:
         nap = 60
         try:
             c = cfg()
-            stale = (state["refreshed"] is None or datetime.now(timezone.utc) - state["refreshed"]
-                     > timedelta(minutes=c["schedule"]["refresh_minutes"]))
-            if stale:
-                refresh_schedule(c)
+            if refresh_due(c, state["legs"], datetime.now(timezone.utc)):
+                try:
+                    refresh_schedule(c)
+                except Exception as e:  # keep alerting from the last good schedule
+                    set_error(e)
+                    log.warning("schedule refresh failed: %s", state["error"])
             a = c["alerts"]
             if a.get("enabled") and a.get("channel", "none") != "none":
-                legs = upcoming(c)
-                waiting = set()
-                if notams.provider() == "nms":
-                    nap, waiting = prefetch.tick(legs, c, sent)
-                hold = timedelta(minutes=float(notam_store.settings()["alert_wait_minutes"]))
-                for leg in alerts.due(legs, sent, a):
-                    alert_at = leg.dep - timedelta(minutes=a["lead_time_minutes"])
-                    if leg.key in waiting and datetime.now(timezone.utc) < alert_at + hold:
-                        log.info("alert for %s held: NOTAM pulls still coming", leg.key)
-                        continue
-                    with notams.scheduled():
-                        rep = checks.check_leg(leg, c)
-                    if a.get("send", "always") == "always" or rep["flags"] or rep["errors"]:
-                        prio, tags = alert_format.ntfy_extras(rep, a)
-                        alerts.send(alert_format.title(rep), checks.alert_text(rep, a), a,
-                                    priority=prio, tags=tags,
-                                    markdown=alert_format.is_markdown(a))
-                        log.info("alert sent for %s", leg.key)
-                    sent.add(leg.key)
+                nap = alert_tick(c, track)
         except Exception as e:  # never log the feed URL
             set_error(e)
             log.warning("background loop error: %s", state["error"])
@@ -214,6 +271,7 @@ MDA (ft MSL) <input name="mda_ft" size="5" value="{{ e.mda_ft if e.mda_ft is not
 {% if l.deadhead %}<i>deadhead</i>{% endif %} {% if l.test_id is not none %}<span class="badge UNK">TEST</span>
 <form method="post" action="/test-flights/{{ l.test_id }}/delete" style="display:inline"><button>Remove</button></form>
 {% else %}<span class="note">trip {{ l.trip }}</span>{% endif %}
+{% if it.alert %}<div class="note">{{ it.alert }}</div>{% endif %}
 {% if r %}
   {% set w = r.weather %}
   <div>WX {{ l.dest }}:
@@ -292,7 +350,7 @@ def index():
                 log.error("check failed for %s:\n%s", leg.key, traceback.format_exc())
                 rep = {"weather": None, "wx": None, "wx_note": None, "metar_check": None, "metar": None, "takeoff": None, "taf_raw": None, "notams": None,
                        "atc": {}, "errors": [f"Check failed: {type(e).__name__}: {e}"]}
-        items.append({"leg": leg, "rep": rep})
+        items.append({"leg": leg, "rep": rep, "alert": track.describe(leg) if track else None})
     # A failed fetch is already described in the freshness lines.
     error = state["error"] if state["error"] != state["fetch_error"] else None
     return render_template_string(PAGE, items=items, **approach_context(c), freshness=Markup(freshness.html(state, lock, now)), error=error,

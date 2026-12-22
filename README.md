@@ -19,7 +19,8 @@ Reads your crew schedule from an iCal feed and, for each upcoming leg, shows:
   delays, closures) at both airports, from the FAA NAS Status feed. This is
   the current picture, not a forecast.
 
-About an hour before each departure it sends an alert through
+About an hour before each departure it sends an alert (and a follow-up if the
+departure time moves by more than 10 minutes) through
 [ntfy](https://ntfy.sh) or a Telegram bot.
 
 ## Run it with Docker
@@ -169,8 +170,58 @@ commented.
 - **Telegram**: create a bot with @BotFather, send it a message, get your chat
   id, set `channel: telegram` in `config.yaml`.
 
-Each leg is alerted once (remembered in `data/alerts_sent.json`). Deadheads
-are not alerted unless `include_deadheads: true`.
+Deadheads are not alerted unless `include_deadheads: true`.
+
+#### Snapshot, lock and re-check
+
+The airline often moves a departure by a few minutes right around the hour
+mark. So that this neither repeats nor skips an alert:
+
+1. **Snapshot.** `snapshot_minutes` (70) before departure the leg is checked
+   and the alert is locked. If a source is down, it keeps trying until the
+   alert is due.
+2. **Alert.** The locked alert goes out `lead_time_minutes` (60) before the
+   departure time it was checked for.
+3. **Small moves are ignored.** While the departure stays within
+   `departure_tolerance_minutes` (10 early, 10 late, both inclusive) of the
+   time it was checked for, nothing is checked or sent again. If it moved
+   before the alert went out, the alert says "Departure now ...".
+4. **Bigger moves are re-checked** with the new time and fresh weather,
+   NOTAMs and ATC status, and you get a second message, "Departure moved
+   +25 min, re-checked". The new time then becomes the one that
+   later moves are measured from. If the move comes between the snapshot and
+   the alert, the snapshot is dropped and you get one alert for the new time.
+5. **Long delays.** If the re-check was made well before the new departure
+   (`recheck.repeat_if_early_minutes`, 30, earlier than a normal check), the
+   leg is checked once more an hour before it.
+
+When a re-check finds nothing significant, the message is just:
+
+```
+Departure moved +25 min (2209Z to 17:34L/2234Z), re-checked.
+Re-check complete, no significant changes.
+```
+
+Otherwise it is a full alert with a "Changed:" line on top. Significant means,
+compared with the last full alert:
+
+- a new TAF at either airport;
+- the takeoff or destination alternate requirement changed, whether from a
+  METAR, a NOTAM or the new time (a new METAR alone doesn't count);
+- a newly flagged NOTAM at either airport (unflagged ones, and flagged ones
+  that went away, don't count);
+- a new ATC delay, or one that grew by `recheck.atc_increase_minutes` (15).
+
+If any part of a re-check couldn't be done, you get the full alert showing
+what is missing, never "no significant changes". With the production NOTAM
+limit a re-check can take several minutes, since both airports are pulled again.
+
+The app only knows a new time once MiCrew has written it to the calendar feed.
+Around each departure it reads the feed every
+`schedule.refresh_minutes_near_departure` (5) minutes instead of every 30. If
+the feed can't be read, alerts continue from the last good schedule. Alert
+history is in `data/alert_state.json`. All of these settings have defaults, so
+an older `config.yaml` works unchanged.
 
 The alert is short and always in this order (change it under
 `alerts.message.lines` in `config.yaml`):
@@ -274,7 +325,8 @@ in `config.yaml`; all are optional.
   test flights and `python -m pretrip.notams` all take their pulls from one
   limiter. Its state is in `data/nms_rate.json`, so the limit holds across
   restarts and between the app and the console check.
-- **Pulls start early for each alert.** Every leg with an alert coming up
+- **Pulls start early for each alert.** "Alert time" here is when the leg is
+  checked: the snapshot, 70 min before departure. Every leg with an alert coming up
   needs its destination NOTAMs (and departure NOTAMs, with the takeoff
   alternate check on). The scheduler lays those pulls out backwards from the
   alert time, one per 3 min, finishing `prefetch_margin_minutes` (2) before

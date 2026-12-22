@@ -1,8 +1,6 @@
 """Send alerts through ntfy or a Telegram bot. Secrets come from .env."""
-import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -50,40 +48,3 @@ def _send(title, body, cfg, priority=None, tags=None, markdown=False):
         r.raise_for_status()
     else:
         log.info("alert (channel none): %s", title)
-
-
-def due(legs, sent, cfg, now=None):
-    """Legs whose alert time has come and that have not been alerted yet.
-    A leg is due from (departure - lead time) until departure."""
-    now = now or datetime.now(timezone.utc)
-    lead = timedelta(minutes=cfg["lead_time_minutes"])
-    out = []
-    for leg in legs:
-        if leg.deadhead and not cfg.get("include_deadheads", False):
-            continue
-        if leg.key in sent:
-            continue
-        if leg.dep - lead <= now < leg.dep:
-            out.append(leg)
-    return out
-
-
-class SentLog:
-    """Remembers which legs were already alerted, across restarts."""
-
-    def __init__(self, path):
-        self.path = path
-        try:
-            with open(path) as f:
-                self.keys = set(json.load(f))
-        except (FileNotFoundError, ValueError):
-            self.keys = set()
-
-    def __contains__(self, key):
-        return key in self.keys
-
-    def add(self, key):
-        self.keys.add(key)
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        with open(self.path, "w") as f:
-            json.dump(sorted(self.keys)[-500:], f)

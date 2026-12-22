@@ -1,7 +1,9 @@
 """Pull NOTAMs ahead of each alert, within the FAA's rate limit.
 
 Each leg that will get an alert needs its destination NOTAMs (and its
-departure NOTAMs, for the departure NOTAM list and the takeoff alternate) by the alert time.
+departure NOTAMs, for the departure NOTAM list and the takeoff alternate) by
+the time it is checked: the snapshot time, or at once for a re-check after a
+departure change (see tracker.py). "Alert time" below means that time.
 Those needs are grouped per airport (one pull serves every alert within
 alert_max_age_minutes), then laid out backwards from the alert times, one
 pull slot per `interval`, so the last pull lands prefetch_margin_minutes
@@ -30,14 +32,18 @@ class Job:
     pulls: int = 1
     pull_at: float = 0.0       # when to start pulling
     legs: list = field(default_factory=list)
+    fresh_after: float = 0.0   # a pull from before this doesn't count (re-checks)
 
 
 # Shown on the status page.
 last = {"jobs": [], "interval": None}
 
 
-def needs(legs, cfg, sent=(), now=None):
-    """(icao, alert time, leg) for every alert coming up within plan_hours_ahead."""
+def needs(legs, cfg, timing=None, now=None):
+    """(icao, time, leg, fresh_after) for every check coming up within
+    plan_hours_ahead. timing(leg) gives (time the check is due, oldest pull
+    it accepts), both epoch seconds, or None when the leg needs no check;
+    without it every leg is due at the alert lead time."""
     now = now or time.time()
     a = cfg["alerts"]
     lead = timedelta(minutes=a["lead_time_minutes"])
@@ -47,15 +53,16 @@ def needs(legs, cfg, sent=(), now=None):
     for leg in legs:
         if leg.deadhead and not a.get("include_deadheads", False):
             continue
-        if leg.key in sent or leg.dep.timestamp() <= now:
+        if leg.dep.timestamp() <= now:
             continue
-        at = (leg.dep - lead).timestamp()
-        if at > horizon:
+        when = timing(leg) if timing else ((leg.dep - lead).timestamp(), 0.0)
+        if not when or when[0] > horizon:
             continue
+        at, fresh = when
         try:
-            out.append((airports.icao(leg.dest), at, leg))
+            out.append((airports.icao(leg.dest), at, leg, fresh))
             if takeoff:
-                out.append((airports.icao(leg.origin), at, leg))
+                out.append((airports.icao(leg.origin), at, leg, fresh))
         except KeyError as e:  # unknown airport: the leg's own check reports it
             log.warning("no NOTAM prefetch for %s: %s", leg.key, e)
     return out
@@ -71,16 +78,17 @@ def plan(need_list, now=None):
 
     jobs = []
     by_apt = {}
-    for icao, at, leg in sorted(need_list, key=lambda n: n[1]):
-        by_apt.setdefault(icao.upper(), []).append((at, leg))
+    for icao, at, leg, fresh in sorted(need_list, key=lambda n: n[1]):
+        by_apt.setdefault(icao.upper(), []).append((at, leg, fresh))
     for icao, items in by_apt.items():
         job = None
-        for at, leg in items:
+        for at, leg, fresh in items:
             if job and at - job.first_need <= max_age:
                 job.last_need = at
             else:
                 job = Job(icao, at, at)
                 jobs.append(job)
+            job.fresh_after = max(job.fresh_after, fresh)
             if leg not in job.legs:
                 job.legs.append(leg)
 
@@ -102,6 +110,8 @@ def satisfied(job, now=None):
     e = store.cache.get(job.icao)
     if not e or e.get("items") is None:
         return False
+    if e["fetched"] < job.fresh_after:
+        return False
     max_age = float(store.settings()["alert_max_age_minutes"]) * 60
     return e.get("serves_until", 0) >= job.last_need or e["fetched"] >= job.last_need - max_age
 
@@ -120,12 +130,12 @@ def _reserve(pending, interval):
     store.limiter.reserve(start, end)
 
 
-def tick(legs, cfg, sent=(), now=None):
+def tick(legs, cfg, timing=None, now=None):
     """Make any pulls that are due. Returns (seconds until the next one,
     keys of legs still waiting for NOTAMs)."""
     now = now or time.time()
     s = store.settings()
-    pending = plan(needs(legs, cfg, sent, now), now)
+    pending = plan(needs(legs, cfg, timing, now), now)
     _reserve(pending, s["interval"])
     for j in pending:
         if j.pull_at > now:
