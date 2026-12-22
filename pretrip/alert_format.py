@@ -316,12 +316,23 @@ LINES = {
 }
 
 
-def body(rep, cfg=None):
-    """The alert text. cfg is the `alerts` section of config.yaml."""
+def text(plain, cfg=None):
+    """A short plain-text message in the format the channel needs."""
+    return _md(plain) if use_markdown(cfg) else plain
+
+
+def prepend(body_text, line, markdown):
+    """Put a line and an empty line above a finished body()."""
+    return (_md(line + "\n") + "  \n" if markdown else line + "\n\n") + body_text
+
+
+def body(rep, cfg=None, lead=()):
+    """The alert text. cfg is the `alerts` section of config.yaml. `lead`
+    lines go on top, above an empty line."""
     m = settings(cfg)
     m["_md"] = use_markdown(cfg)
     leg = rep["leg"]
-    parts = []   # each: list of lines, or a NotamSection
+    parts = [[*lead, ""]] if lead else []   # each: list of lines, or a NotamSection
     for name in m["lines"] or DEFAULT_LINES:
         if name == "destination_notams":
             st = _dest_state(rep)
@@ -378,6 +389,11 @@ def status(rep):
     return "flagged" if rep.get("flags") or rep.get("errors") else "clear"
 
 
+def short_title(leg, what):
+    prefix = "TEST " if getattr(leg, "test_id", None) is not None else ""
+    return f"{prefix}{leg.flight} {leg.origin}-{leg.dest}: {what}"
+
+
 def title(rep):
     """Short headline: flight, city pair, and only what needs a look."""
     leg = rep["leg"]
@@ -400,8 +416,7 @@ def title(rep):
             bits.append(f"ATC {apt}")
     if rep.get("errors"):
         bits.append("check page")
-    prefix = "TEST " if getattr(leg, "test_id", None) is not None else ""
-    return f"{prefix}{leg.flight} {leg.origin}-{leg.dest}: " + (", ".join(bits) or "no flags")
+    return short_title(leg, ", ".join(bits) or "no flags")
 
 
 def ntfy_extras(rep, cfg=None):

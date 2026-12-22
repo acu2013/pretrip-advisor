@@ -8,6 +8,9 @@
 
 schedule:
   refresh_minutes: 30          # how often to re-read the crew schedule feed
+  # Used instead from 30 minutes before a leg's snapshot until an hour after
+  # its departure, to catch late departure time changes.
+  refresh_minutes_near_departure: 5
   days_ahead: 7                # legs shown on the status page
   # Leg prefixes that mean "deadhead" (shown, but not treated as flown).
   deadhead_prefixes: ["DD", "D"]
@@ -446,6 +449,21 @@ atc:
 alerts:
   enabled: true
   lead_time_minutes: 60        # alert this long before scheduled departure
+  # The check behind the alert is made this long before departure and then
+  # locked. Same value as lead_time_minutes = check and send together.
+  snapshot_minutes: 70
+  # A locked or sent alert stands while the departure stays within this many
+  # minutes of the time it was checked for (early / late). Outside that the
+  # leg is re-checked with the new time and you get a new message.
+  departure_tolerance_minutes: {early: 10, late: 10}
+  recheck:
+    # An ATC delay you were already told about counts as a significant
+    # change when it has grown by at least this many minutes.
+    atc_increase_minutes: 15
+    # After a long delay the re-check is old by the time you leave. If it
+    # was made this much earlier than a normal check would be, the leg is
+    # checked once more at lead_time_minutes before the new departure.
+    repeat_if_early_minutes: 30
   channel: ntfy                # ntfy, telegram, or none
   ntfy_server: https://ntfy.sh # topic goes in .env as NTFY_TOPIC
   # "always": send a summary for every leg. "issues": only when something

@@ -226,7 +226,7 @@ def test_deadheads_and_sent_legs_skipped(api):
     dh = leg("DL1", "ATL", "RSW", d)
     dh.deadhead = True
     done = leg("DL2", "ATL", "DEN", d)
-    assert prefetch.needs([dh, done], CFG, sent={done.key}, now=now) == []
+    assert prefetch.needs([dh, done], CFG, timing=lambda l: None if l is done else (now, 0), now=now) == []
 
 
 def test_tick_end_to_end(api):
