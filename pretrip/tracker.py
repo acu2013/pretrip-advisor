@@ -211,9 +211,12 @@ class Tracker:
         return self.by_key.get((leg.key, _is_test(leg)))
 
     def full(self, leg_id):
-        """The full message for Show all: a dict with title, body and
-        markdown, or None if there is none (any more)."""
-        return next((r.get("full") for r in self.records if r.get("id") == leg_id), None)
+        """The full message for Show all: a dict with title, bodies (one text
+        per message) and markdown, or None if there is none (any more)."""
+        f = next((r.get("full") for r in self.records if r.get("id") == leg_id), None)
+        if f and "bodies" not in f:   # saved by 0.21
+            f = {**f, "bodies": [f["body"]]}
+        return f
 
     # ----- planning -----
 

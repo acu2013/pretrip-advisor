@@ -30,7 +30,7 @@ MIN_TOKEN = 32
 REPEAT_SECONDS = 60          # a second tap within this sends nothing new
 MAX_SENDS, SENDS_WINDOW = 10, 600
 MAX_BAD, BAD_WINDOW = 60, 60  # wrong addresses before answering 429
-TEST_MESSAGE = {"title": "Pre-trip advisor test", "body": "Show all works.", "markdown": False}
+TEST_MESSAGE = {"title": "Pre-trip advisor test", "bodies": ["Show all works."], "markdown": False}
 
 
 def _token():
@@ -95,7 +95,7 @@ def create_app(get_message, send):
     app.config["MAX_CONTENT_LENGTH"] = 1024
     app.url_map.merge_slashes = False   # no redirects either
     lock = threading.Lock()
-    last = {}               # leg id -> (time sent, body)
+    last = {}               # leg id -> (time sent, bodies)
     sends, bad = deque(), deque()
 
     def reply(text, code):
@@ -124,7 +124,7 @@ def create_app(get_message, send):
         now = time.time()
         with lock:
             before = last.get(leg_id)
-            if before and now - before[0] < REPEAT_SECONDS and before[1] == message["body"]:
+            if before and now - before[0] < REPEAT_SECONDS and before[1] == message["bodies"]:
                 return reply("Already sent", 200)
             _drop_old(sends, now, SENDS_WINDOW)
             if len(sends) >= MAX_SENDS:
@@ -132,7 +132,7 @@ def create_app(get_message, send):
             sends.append(now)
             for k in [k for k, v in last.items() if now - v[0] >= REPEAT_SECONDS]:
                 del last[k]
-            last[leg_id] = (now, message["body"])   # before sending: a double tap comes meanwhile
+            last[leg_id] = (now, message["bodies"])   # before sending: a double tap comes meanwhile
         try:
             send(message)
         except Exception as e:  # not with its traceback: that would log the address

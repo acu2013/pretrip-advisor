@@ -277,10 +277,6 @@ DL1736 ATL-RSW  Dep 17:09L/2209Z  Arr 19:09L/0009Z
 Takeoff Alternate Required: N
 Destination Alternate Required: Y (FM 172339Z-180309Z: ceiling 600 ft, vis 2 SM)
 
-Significant:
- RSW ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 14/32 CLSD
- ATL ATC: Ground Delay Reason: WX / low ceilings; Avg: 45 minutes
-
 ATL ATIS X 2052Z
  Departing 27R, 28
  Wind 270/10G20, A3010, 12/02
@@ -291,10 +287,17 @@ RSW ATIS B 2053Z
  Wind 090/08, A3001, 24/18
  RWY 6: headwind 7, crosswind 4 R
 
+Significant:
+ ATL ATC: Ground Delay Reason: WX / low ceilings; Avg: 45 minutes
+
+ RSW ⛔ CLOSED [runway closure] !RSW 12/001 RSW RWY 14/32 CLSD
+
 Planning aid only. Verify with official sources.
 ```
 
-**Significant** lists, or says "Nothing significant.":
+**Significant** lists the departure airport's items, then the destination's
+after an empty line, each led by its ATC delays if there are any. With neither
+it says "Nothing significant.". Items are:
 
 - every flagged NOTAM (severity `alert`) at either airport, closures first.
   Up to `message.compact_max_notams_per_airport` (4) each, but closures are
@@ -332,7 +335,8 @@ everywhere.
 The button on every alert and follow-up sends you the full message as a second
 notification, as of that flight's last check. It fetches nothing new, so it
 costs no NOTAM pulls. A second tap within a minute does nothing unless there is
-something new to show, and at most 10 are sent in 10 minutes.
+something new to show, and at most 10 are sent in 10 minutes. A message over
+ntfy's size limit comes in parts, marked (1/2), (2/2) in the title.
 
 Your phone has to reach the app for this. The button has **its own port
 (8081)** that answers only the button; every other address there is "Not
@@ -420,7 +424,8 @@ Planning aid only. Verify with official sources.
 - Groups are separated by empty lines: `blank` entries in
   `alerts.message.lines`. Remove them for a tighter layout, or move them.
 - Weather lines show the current METAR and only the TAF groups that touch
-  the ETA window (destination) or the departure window (departure). The
+  the ETA window (destination) or the departure window (departure),
+  then the full ATIS text if the airport has D-ATIS. The
   window line's "TAF:" label is bold italic: ntfy gets the message as
   Markdown (`alerts.message.markdown: true`, the default). ntfy's Android
   and web apps render it; the iPhone app shows the raw `***` and `\`
@@ -738,8 +743,9 @@ the container console.
 For legs departing within `atis.within_hours` (12) the page shows, for both
 airports, the letter, time, landing and departing runways, approaches in use
 and the full text. Airports with separate arrival and departure ATIS use the
-one that fits. The alert gets one line under each airport's weather, such as
-`ATIS B 1656Z, Current at 1710Z (supplemental): landing 27L (ILS), 32` (turn off with `atis.in_alert`).
+one that fits. The compact alert gets the letter, time,
+runways, wind, altimeter and temperature; the full message has the whole
+broadcast under each airport's weather (turn off with `atis.in_alert`).
 
 - **It never holds or changes an alert.** No D-ATIS at the airport, a
   timeout or a rate limit leaves the line out of the alert and puts a short

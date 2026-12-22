@@ -230,9 +230,10 @@ def _label(m, which):
     return WINDOW_LABEL if m.get("_md") else f"TAF ({which} window):"
 
 
-def _atis_line(rep, where):
-    """" ATIS B 1656Z, Current at 1710Z (supplemental): landing 27L (ILS), 32"
-    for the destination, "...: departing 4R" for the departure airport. The
+def _atis_line(rep, m, where):
+    """" ATIS B 1656Z, Current at 1710Z (supplemental):" and the full text, or
+    when a single message would get too long (m["_short_atis"]) only the
+    runways: "...: landing 27L (ILS), 32" / "...: departing 4R". The
     status has its time because a locked alert goes out some minutes later. Nothing without D-ATIS."""
     a = (rep.get("atis") or {}).get(where)
     if not a or a["status"] != "ok" or not rep.get("atis_in_alert", True):
@@ -242,6 +243,8 @@ def _atis_line(rep, where):
         head += (f", {a['freshness'] if a['freshness'] != datis.EXPIRED else 'EXPIRED'} at "
                  f"{datetime.fromtimestamp(a['checked'], timezone.utc):%H%MZ}")
     head += " (supplemental)"
+    if a.get("text") and not m.get("_short_atis"):
+        return [f" {head}:", f" {a['text']}"]
     rw = a["runways"]
     if where == "departure":
         verb, items = "departing", rw["departures"]
@@ -273,14 +276,14 @@ def _dest_wx(rep, m):
             out.append(" TS in TAF remarks")
     if rep.get("wx_note"):
         out.append(f" {rep['wx_note']}")
-    return out + _atis_line(rep, "destination")
+    return out + _atis_line(rep, m, "destination")
 
 
 def _dep_wx(rep, m):
     leg = rep["leg"]
     t = rep.get("takeoff")
     if not t:
-        return [f"{leg.origin} Weather: not checked (takeoff alternate check off)"] + _atis_line(rep, "departure")
+        return [f"{leg.origin} Weather: not checked (takeoff alternate check off)"] + _atis_line(rep, m, "departure")
     out = [f"{leg.origin} Weather:"]
     if t.get("metar"):
         out.append(f" {t['metar']}")
@@ -289,7 +292,7 @@ def _dep_wx(rep, m):
         out.append(f" {_label(m, 'dep')} {groups}")
     elif not t.get("taf_raw"):
         out.append(" TAF: none")
-    return out + _atis_line(rep, "departure")
+    return out + _atis_line(rep, m, "departure")
 
 
 def _notam_line(n, m):
@@ -364,10 +367,62 @@ def prepend(body_text, line, markdown):
 
 
 def body(rep, cfg=None, lead=()):
-    """The alert text. cfg is the `alerts` section of config.yaml. `lead`
-    lines go on top, above an empty line."""
+    """The alert text, trimmed to fit one message. cfg is the `alerts` section
+    of config.yaml. `lead` lines go on top, above an empty line."""
     m = settings(cfg)
     m["_md"] = use_markdown(cfg)
+    limit = int(m["max_bytes"])
+    for m["_short_atis"] in (False, True):   # shorten the ATIS before dropping NOTAMs
+        render, sections = _layout(rep, m, lead)
+        text = _finish(render(), m)
+        if len(text.encode("utf-8")) <= limit:
+            return text
+    # Too long: drop NOTAMs from the end of the longest list until it fits.
+    while len(text.encode("utf-8")) > limit:
+        s = max(sections, key=lambda s: s.keep, default=None)
+        if not s or s.keep == 0:
+            break
+        s.keep -= 1
+        text = _finish(render(), m)
+    if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
+        text = _truncate(text, limit, m["_md"])
+    return text
+
+
+def _finish(text, m):
+    return _md(text) if m["_md"] else _plain(text)
+
+
+def bodies(rep, cfg=None, lead=()):
+    """Like body(), but as many messages as it takes instead of trimming."""
+    m = settings(cfg)
+    m["_md"] = use_markdown(cfg)
+    limit = int(m["max_bytes"])
+    out, cur = [], ""
+
+    def fits(text):
+        return len(_finish(text, m).encode("utf-8")) <= limit
+    # Break between groups if possible, else between lines, else words.
+    todo = [("\n\n", g) for g in _layout(rep, m, lead)[0]().split("\n\n")]
+    while todo:
+        sep, piece = todo.pop(0)
+        joined = cur + sep + piece if cur else piece
+        if fits(joined):
+            cur = joined
+        elif not fits(piece) and ("\n" in piece or " " in piece.strip()):
+            by = "\n" if "\n" in piece else " "
+            first, *rest = piece.split(by)
+            todo = [(sep, first)] + [(by, x) for x in rest] + todo
+        else:
+            if cur:
+                out.append(cur)
+            cur = piece
+    return [_finish(t, m) for t in [*out, cur] if t.strip()]
+
+
+def _layout(rep, m, lead):
+    """(render, NOTAM sections) for the full message: render() gives its text
+    with the NOTAMs the sections keep at that moment."""
     leg = rep["leg"]
     parts = [[*lead, ""]] if lead else []   # each: list of lines, or a NotamSection
     for name in m["lines"] or DEFAULT_LINES:
@@ -399,21 +454,9 @@ def body(rep, cfg=None, lead=()):
             lines.pop()
         if tail and spaced and lines:
             lines.append("")
-        text = "\n".join(lines + tail)
-        return _md(text) if m["_md"] else _plain(text)
+        return "\n".join(lines + tail)
 
-    text, limit = render(), int(m["max_bytes"])
-    sections = [p for p in parts if isinstance(p, NotamSection)]
-    # Too long: drop NOTAMs from the end of the longest list until it fits.
-    while len(text.encode("utf-8")) > limit:
-        s = max(sections, key=lambda s: s.keep, default=None)
-        if not s or s.keep == 0:
-            break
-        s.keep -= 1
-        text = render()
-    if len(text.encode("utf-8")) > limit:  # still too long: cut at a line
-        text = _truncate(text, limit, m["_md"])
-    return text
+    return render, [p for p in parts if isinstance(p, NotamSection)]
 
 
 # ----- compact message ------------------------------------------------------
@@ -435,25 +478,23 @@ def message(rep, cfg=None, lead=()):
 
 
 def full(rep, cfg, now):
-    """What Show all sends for this check."""
-    return {"title": title(rep), "body": body(rep, cfg, lead=[f"Full details, checked {now:%H%M}Z"]),
+    """What Show all sends for this check: one message, or more if it's long."""
+    return {"title": title(rep), "bodies": bodies(rep, cfg, lead=[f"Full details, checked {now:%H%M}Z"]),
             "markdown": is_markdown(cfg)}
 
 
 def _significant(rep, m):
-    """Everything that needs a look apart from the alternates."""
-    leg, out = rep["leg"], []
+    """What needs a look apart from the alternates: a list of lines for the
+    departure airport and one for the destination, ATC delays first."""
+    leg = rep["leg"]
     where = "in Show all" if show_all.enabled() else "see page"
-    sides = ((leg.origin, _origin_state(rep)), (leg.dest, _dest_state(rep)))
-    if rep.get("wx_note"):
-        out.append(f"{leg.dest}: {rep['wx_note']}")
-    t = rep.get("takeoff") or {}
-    storms = weather.thunderstorms(
-        f"{t.get('metar') or ''} {_taf_window(t.get('taf_raw'), t.get('taf_periods'))}", {})
-    if storms:
-        out.append(f"{leg.origin}: thunderstorms around departure ({' '.join(dict.fromkeys(storms))})")
     short = dict(m, notam_chars=m["compact_notam_chars"])
-    for apt, (st, items, _) in sides:
+    sig = significant.signature(rep) if rep.get("atis_in_alert", True) else {"atis": {}}
+
+    def airport(apt, state, notes):
+        out = [f"{apt} ATC: {_cut(e['type'] + ' ' + e['details'], m['atc_chars'])}"
+               for e in (rep.get("atc") or {}).get(apt) or []] + notes
+        st, items, _ = state
         if st == "pending":
             out.append(f"{apt} NOTAMs: NOT PULLED YET (rate limit)")
         elif st == "unavailable":
@@ -466,16 +507,18 @@ def _significant(rep, m):
         out += [f"{apt}{_notam_line(n, short)}" for n in flagged[:keep]]
         if len(flagged) > keep:
             out.append(f"{apt} +{len(flagged) - keep} more NOTAMs, {where}")
-    if rep.get("atis_in_alert", True):
-        sig = significant.signature(rep)
-        for apt, a in sig["atis"].items():
-            shut = [r for r in a["closed"] if r not in sig["closed"][apt]]
-            if shut:
-                out.append(f"{apt} ATIS: RWY {', '.join(shut)} closed")
-    for apt in dict.fromkeys((leg.origin, leg.dest)):
-        out += [f"{apt} ATC: {_cut(e['type'] + ' ' + e['details'], m['atc_chars'])}"
-                for e in (rep.get("atc") or {}).get(apt) or []]
-    return out
+        a = sig["atis"].get(apt)
+        shut = [r for r in a["closed"] if r not in sig["closed"][apt]] if a else []
+        if shut:
+            out.append(f"{apt} ATIS: RWY {', '.join(shut)} closed")
+        return out
+
+    t = rep.get("takeoff") or {}
+    storms = weather.thunderstorms(
+        f"{t.get('metar') or ''} {_taf_window(t.get('taf_raw'), t.get('taf_periods'))}", {})
+    return (airport(leg.origin, _origin_state(rep), [
+                f"{leg.origin}: thunderstorms around departure ({' '.join(dict.fromkeys(storms))})"] if storms else []),
+            airport(leg.dest, _dest_state(rep), [f"{leg.dest}: {rep['wx_note']}"] if rep.get("wx_note") else []))
 
 
 def _conditions(wx, true=False):
@@ -511,17 +554,18 @@ def _compact_atis(rep, where):
 
 
 def compact(rep, cfg=None, lead=()):
-    """The short alert: flight, alternates, what is significant, ATIS."""
+    """The short alert: flight, alternates, ATIS, what is significant."""
     m = settings(cfg)
     m["_md"] = use_markdown(cfg)
     problems = [f"! {_cut(e, 200)}" for e in rep.get("errors") or []]
-    found = _significant(rep, m)
-    groups = [list(lead), _flight(rep, m), _takeoff_yn(rep, m) + _dest_yn(rep, m),
-              ["Significant:", *(f" {x}" for x in found)] if found else
-              [] if problems else ["Nothing significant."],
-              problems]
+    groups = [list(lead), _flight(rep, m), _takeoff_yn(rep, m) + _dest_yn(rep, m)]
     if rep.get("atis_in_alert", True):
         groups += [_compact_atis(rep, "departure"), _compact_atis(rep, "destination")]
+    found = [[f" {x}" for x in lines] for lines in _significant(rep, m) if lines]
+    if found:
+        found[0].insert(0, "Significant:")   # an empty line between the airports
+    groups += found or ([] if problems else [["Nothing significant."]])
+    groups.append(problems)
     if m.get("footer"):
         groups.append([m["footer"]])
     text = "\n\n".join("\n".join(g) for g in groups if g)
