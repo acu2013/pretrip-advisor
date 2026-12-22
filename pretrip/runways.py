@@ -36,6 +36,14 @@ def _text():
         raise
 
 
+def _heading(value):
+    """A true heading in degrees, None if the list has none."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def load(text=None):
     by = {}
     for row in csv.DictReader(io.StringIO(text if text is not None else _text())):
@@ -44,6 +52,8 @@ def load(text=None):
         ends = [row.get("le_ident") or "", row.get("he_ident") or ""]
         by.setdefault(row["airport_ident"].upper(), []).append(
             {"ends": [e.upper().lstrip("0") for e in ends if e],
+             "headings": {e.upper().lstrip("0"): _heading(row.get(k))
+                          for e, k in zip(ends, ("le_heading_degT", "he_heading_degT")) if e},
              "name": "/".join(e for e in ends if e),
              "length_ft": row.get("length_ft"), "surface": row.get("surface")})
     return by

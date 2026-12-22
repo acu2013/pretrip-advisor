@@ -13,7 +13,7 @@ from flask import Flask, redirect, render_template_string, request
 from markupsafe import Markup
 
 from . import airports, alert_format, alerts, approaches, checks, config, datis, http, notams, prefetch, schedule, testflights
-from . import freshness, notam_store, tracker, version
+from . import freshness, notam_store, show_all, tracker, version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pretrip")
@@ -147,8 +147,16 @@ def _handle(leg, p, c, track, waiting, hold):
         p = track.plan(leg, a, now)
         if not p or p[0] != tracker.SEND or now < p[1]:
             return
-    if track.deliver(leg, lambda title, body, **kw: alerts.send(title, body, a, **kw)):
+    if track.deliver(leg, _sender(leg, a, track)):
         log.info("alert sent for %s", leg.key)
+
+
+def _sender(leg, a, track):
+    """send(title, body, ...) for this leg's messages, with the Show all button."""
+    def send(title, body, **kw):
+        r = track.record(leg)
+        alerts.send(title, body, a, actions=show_all.button(r["id"]) if r.get("full") else None, **kw)
+    return send
 
 
 def _look(leg, c, track, now):
@@ -160,7 +168,7 @@ def _look(leg, c, track, now):
         log.warning("look for changes on %s failed: %s", leg.key, e)
         track.looked(leg, now)
         return
-    found = track.look(leg, rep, a, now, lambda title, body, **kw: alerts.send(title, body, a, **kw))
+    found = track.look(leg, rep, a, now, _sender(leg, a, track))
     log.info("looked for changes on %s: %s", leg.key, "; ".join(found) or "nothing significant")
 
 
@@ -519,14 +527,29 @@ def delete_approach(index):
 @app.post("/test-alert")
 def test_alert():
     try:
-        alerts.send("Pre-trip advisor test", "Test alert. Alerts are working.", cfg()["alerts"])
+        why = show_all.problem()
+        text = f"The Show all button is off: {why}." if why else "Tap Show all to test the button."
+        alerts.send("Pre-trip advisor test", f"Test alert. Alerts are working. {text}", cfg()["alerts"],
+                    actions=show_all.button(show_all.TEST_ID))
     except Exception as e:
         set_error(f"Test alert failed: {e}")
     return redirect("/")
 
 
+def full_message(leg_id):
+    return track.full(leg_id) if track else None
+
+
+def send_full(message):
+    alerts.send(message["title"], message["body"], config.load()["alerts"], markdown=message["markdown"])
+
+
 def main():
     log.info("pre-trip advisor version %s", version.get())
+    try:
+        show_all.start(full_message, send_full)
+    except Exception as e:  # the button is an extra: alerts go on without it
+        log.error("Show all could not start: %s", e)
     threading.Thread(target=loop, daemon=True).start()
     from waitress import serve
     serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))

@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import airports, approaches, atc, datis, http, notams, rules, takeoff, weather
+from . import airports, approaches, atc, datis, http, notams, rules, takeoff, weather, winds
 
 log = logging.getLogger(__name__)
 
@@ -135,8 +135,12 @@ def atis(leg, cfg, now=None):
         hours = float(datis.settings(cfg)["within_hours"])
         if leg.dep - (now or datetime.now(timezone.utc)) > timedelta(hours=hours):
             return None
-        return {"departure": datis.report(airports.icao(leg.origin), "departure", cfg),
-                "destination": datis.report(airports.icao(leg.dest), "arrival", cfg)}
+        out = {"departure": datis.report(airports.icao(leg.origin), "departure", cfg),
+               "destination": datis.report(airports.icao(leg.dest), "arrival", cfg)}
+        for where, apt, use in (("departure", leg.origin, "departures"), ("destination", leg.dest, "arrivals")):
+            a = out[where]
+            a["components"] = winds.for_runways(apt, a["runways"][use], a["wx"]["wind"])
+        return out
     except Exception as e:
         log.warning("D-ATIS skipped for %s: %s", leg.key, type(e).__name__)
         return None
