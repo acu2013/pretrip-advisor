@@ -158,8 +158,10 @@ def test_ntfy_headers(monkeypatch):
     sent = {}
 
     class R:
-        def raise_for_status(self):
-            pass
+        ok, status_code, text = True, 200, '{"id": "abc123"}'
+
+        def json(self):
+            return {"id": "abc123"}
 
     def post(url, data, headers, timeout):
         sent.update(headers)

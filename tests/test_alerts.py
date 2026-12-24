@@ -5,8 +5,10 @@ def test_ntfy_markdown_header(monkeypatch):
     sent = []
 
     class R:
-        def raise_for_status(self):
-            pass
+        ok, status_code, text = True, 200, '{"id": "abc123"}'
+
+        def json(self):
+            return {"id": "abc123"}
 
     monkeypatch.setenv("NTFY_TOPIC", "t")
     monkeypatch.setattr(alerts.requests, "post", lambda url, data, headers, timeout: sent.append(headers) or R())
