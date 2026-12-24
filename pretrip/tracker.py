@@ -121,6 +121,11 @@ def _minutes(delta):
     return f"{m:+d} min"
 
 
+def _log_state(leg, old, new, why=""):
+    """A change of a leg's record in alert_state.json."""
+    log.info("alert state of %s: %s -> %s%s", leg.key, old, new, f" ({why})" if why else "")
+
+
 def _is_test(leg):
     return getattr(leg, "test_id", None) is not None
 
@@ -237,14 +242,19 @@ class Tracker:
             if not moved(r["outbox"]["dep"]):
                 return SEND, _dt(r["outbox"]["send_at"])
             # Moved before the message went out: it is out of date.
-            log.info("alert for %s dropped before sending: departure moved", leg.key)
+            log.info("alert for %s dropped before sending: departure moved from %s to %s", leg.key,
+                     f"{_dt(r['outbox']['dep']):%H%MZ}", f"{leg.dep:%H%MZ}")
+            _log_state(leg, "locked", "waiting for a new check")
             if r["base"] is None:
                 r["moved_from"] = r["moved_from"] or r["outbox"]["dep"]
             r["outbox"] = None
         if not r or r["base"] is None:
             return SNAPSHOT, leg.dep - s["snapshot"]
         if moved(r["base"]):
-            r["need_at"] = r["need_at"] or _iso(now)
+            if not r["need_at"]:
+                r["need_at"] = _iso(now)
+                _log_state(leg, "alerted", "re-check due", f"departure moved from {_dt(r['base']):%H%MZ} "
+                                                           f"to {leg.dep:%H%MZ}")
             return RECHECK, _dt(r["need_at"])
         r["need_at"] = None
         # A normal snapshot is already (snapshot - lead) older than the alert.
@@ -279,6 +289,7 @@ class Tracker:
         NOTAMs could not be pulled again for this re-check."""
         s = settings(a)
         r = self.record(leg)
+        before = "alerted" if r and r["base"] else "waiting" if r else "new"
         if not r:
             r = self._new(leg)
             self.by_key[(leg.key, _is_test(leg))] = r
@@ -320,6 +331,8 @@ class Tracker:
             # Compare the next check with what this message says.
             "signature": significant.merge(r["signature"], sig, s["atc_increase"]) if r["signature"] else sig}
         self.save()
+        _log_state(leg, before, "locked", f"{action} for departure {leg.dep:%H%MZ}, send at {send_at:%H%MZ}"
+                                          + ("" if wanted else ", nothing flagged so it won't be sent"))
 
     def look(self, leg, rep, a, now, send):
         """Compare a check made by the watch with the last message and send
@@ -368,6 +381,8 @@ class Tracker:
         r.update(base=o["dep"], checked_at=o["checked_at"], signature=o["signature"],
                  outbox=None, moved_from=None, need_at=None)
         self.save()
+        _log_state(leg, "locked", "alerted", f"reference departure {locked:%H%MZ}"
+                                             + ("" if leg.dep == locked else f", now {leg.dep:%H%MZ}"))
         return o["wanted"]
 
     def describe(self, leg):

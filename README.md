@@ -866,6 +866,36 @@ time, a grey note says so. The app always uses the `Rpt-` line (local time at
 the first departure airport). The feed address is never shown on the page or
 in the log.
 
+## Reading the log
+
+The log answers "why did I get no alert?". For one flight it looks like this:
+
+```
+snapshot of DL638-DEN-ATL-202612241510 held: NOTAM pulls still coming, will wait until 1420Z at the latest
+alert state of DL638-DEN-ATL-202612241510: new -> locked (snapshot for departure 1510Z, send at 1410Z)
+snapshot of DL638-DEN-ATL-202612241510 done for the 1510Z departure
+ntfy accepted "DL638 DEN-ATL: no flags" to ntfy.sh (612 bytes): HTTP 200, id hwQ2YpKdmg
+alert state of DL638-DEN-ATL-202612241510: locked -> alerted (reference departure 1510Z)
+alert sent for DL638-DEN-ATL-202612241510
+```
+
+- **ntfy accepted** has the message id from ntfy's answer. If the phone did
+  not show that message, the app and ntfy.sh did their part and it got lost on
+  the way to the phone. ntfy.sh keeps messages for about 12 hours: open your
+  topic in a browser and look for it.
+- **ntfy send failed** has ntfy's answer or the kind of network error. Each
+  send gets up to three tries within seconds (only one if ntfy rejects the
+  message). An alert that still failed stays waiting and is tried again every
+  minute. A success answer without a message id counts as failed too.
+- **no alert for ...** says why a leg was skipped (deadhead, nothing flagged).
+- **feed: ...** lines are about flights in the next 36 hours that moved,
+  appeared or disappeared in the calendar. While a flight that is close to
+  departure is missing, the feed is read every
+  `refresh_minutes_near_departure` minutes, so its alert isn't late if it
+  comes back.
+
+The ntfy topic, tokens and the feed address are never logged.
+
 ## Development
 
 ```sh

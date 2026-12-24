@@ -294,8 +294,10 @@ def test_actions_header(monkeypatch):
     sent = []
 
     class R:
-        def raise_for_status(self):
-            pass
+        ok, status_code, text = True, 200, '{"id": "abc123"}'
+
+        def json(self):
+            return {"id": "abc123"}
     monkeypatch.setenv("NTFY_TOPIC", "t")
     monkeypatch.setenv("PUSH_TOKEN", TOKEN)
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://p.example.com")

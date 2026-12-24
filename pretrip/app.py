@@ -21,7 +21,9 @@ log = logging.getLogger("pretrip")
 CHECK_HOURS = 36  # legs departing sooner than this get checked on the page
 
 state = {"legs": [], "events": [], "refreshed": None, "error": None, "error_at": None,
-         "fetch_error": None, "fetch_failed_at": None}  # set while the latest schedule fetch has failed
+         "fetch_error": None, "fetch_failed_at": None,  # set while the latest schedule fetch has failed
+         "gone": []}  # near legs that dropped out of the feed
+skips_logged = set()  # legs whose skipped alert is in the log already
 lock = threading.Lock()
 track = None  # tracker.Tracker once the background loop runs
 app = Flask(__name__)
@@ -51,12 +53,52 @@ def _refresh_schedule(c):
         raise RuntimeError("FEED_URL not set (.env file, or the Unraid container settings)")
     legs, events = schedule.parse_feed(schedule.fetch(url), c["schedule"]["deadhead_prefixes"],
                                        c["schedule"].get("ignore_lines") or [])
+    now = datetime.now(timezone.utc)
     with lock:
-        state.update(legs=legs, events=events, refreshed=datetime.now(timezone.utc), error=None, error_at=None,
-                     fetch_error=None, fetch_failed_at=None)
+        gone = feed_changes(state["legs"], legs, state["gone"], now) if state["refreshed"] else []
+        state.update(legs=legs, events=events, refreshed=now, error=None, error_at=None,
+                     fetch_error=None, fetch_failed_at=None, gone=gone)
     problems = sum(len(e.problems) for e in events)
     log.info("schedule refreshed: %d events, %d legs, %d lines not understood",
              len(events), len(legs), problems)
+
+
+def feed_changes(old, new, gone, now):
+    """Log what a refresh changed about the legs of the next CHECK_HOURS.
+    Returns the legs that are missing now, `gone` being the earlier ones."""
+    def near(leg):
+        return timedelta(0) < leg.dep - now < timedelta(hours=CHECK_HOURS)
+
+    def name(leg):
+        return f"{leg.flight} {leg.origin}-{leg.dest} {leg.dep:%d%b %H%MZ}"
+
+    def split(before, after):
+        """Pairs of the same flight (nearest departures first), and the rest of each."""
+        pairs = sorted(((abs(a.dep - b.dep), i, j) for i, b in enumerate(before) for j, a in enumerate(after)
+                        if (a.flight, a.origin, a.dest) == (b.flight, b.origin, b.dest)
+                        and abs(a.dep - b.dep) <= tracker.MATCH_WITHIN))
+        used_b, used_a, same = set(), set(), []
+        for _, i, j in pairs:
+            if i not in used_b and j not in used_a:
+                used_b.add(i)
+                used_a.add(j)
+                same.append((before[i], after[j]))
+        return (same, [b for i, b in enumerate(before) if i not in used_b],
+                [a for j, a in enumerate(after) if j not in used_a])
+
+    same, lost, added = split(old, new)
+    back, still, added = split(gone, added)
+    for b, a in same:
+        if a.dep != b.dep and (near(a) or near(b)):
+            log.info("feed: %s now departs %s", name(b), f"{a.dep:%H%MZ}")
+    for b, a in back:
+        log.info("feed: %s is back", name(a))
+    for a in filter(near, added):
+        log.info("feed: %s is new", name(a))
+    lost = [b for b in lost if near(b)]
+    for b in lost:
+        log.warning("feed: %s is gone from the schedule, no alert unless it comes back", name(b))
+    return [b for b in still if near(b)] + lost
 
 
 def set_error(msg):
@@ -89,7 +131,8 @@ def refresh_due(c, legs, now):
     s = c["schedule"]
     every = float(s["refresh_minutes"])
     ahead = tracker.settings(c["alerts"])["snapshot"] + timedelta(minutes=30)
-    if any(timedelta(minutes=-60) < leg.dep - now < ahead for leg in legs):
+    # A leg that dropped out of the feed may be back with the next read.
+    if any(timedelta(minutes=-60) < leg.dep - now < ahead for leg in [*legs, *state["gone"]]):
         every = min(every, float(s.get("refresh_minutes_near_departure") or 5))
     return now - state["refreshed"] > timedelta(minutes=every)
 
@@ -101,6 +144,11 @@ def alert_tick(c, track):
     now = utcnow()
     legs = track.match(upcoming(c, now), now)
     plans = [(leg, track.plan(leg, a, now)) for leg in legs]
+    for leg in legs:
+        if leg.deadhead and not a.get("include_deadheads", False) and leg.key not in skips_logged \
+                and timedelta(0) < leg.dep - now <= tracker.settings(a)["snapshot"]:
+            skips_logged.add(leg.key)
+            log.info("no alert for %s: deadhead (alerts.include_deadheads is off)", leg.key)
     checks_due = {id(leg): p for leg, p in plans if p and p[0] not in (tracker.SEND, tracker.WATCH)}
     nap, waiting = 60, set()
     if notams.provider() == "nms":
@@ -133,22 +181,26 @@ def _handle(leg, p, c, track, waiting, hold):
         # The latest time this check can wait for its data.
         alert_at = leg.dep - tracker.settings(a)["lead"] if action == tracker.SNAPSHOT else p[1]
         if waiting and now < min(alert_at + hold, leg.dep - timedelta(minutes=5)):
-            log.info("check of %s held: NOTAM pulls still coming", leg.key)
+            log.info("%s of %s held: NOTAM pulls still coming, will wait until %s at the latest", action, leg.key,
+                     f"{min(alert_at + hold, leg.dep - timedelta(minutes=5)):%H%MZ}")
             return
         if action != tracker.SNAPSHOT:
             http.clear()  # a re-check is about what changed: no cached weather or ATC
         with notams.scheduled():
             rep = checks.check_leg(leg, c)
         if action == tracker.SNAPSHOT and rep["errors"] and now < alert_at:
-            log.info("snapshot of %s incomplete, trying again before the alert", leg.key)
+            log.info("snapshot of %s incomplete, trying again before the alert: %s", leg.key,
+                     "; ".join(map(str, rep["errors"])))
             return
         track.store(leg, action, rep, a, now, stale=waiting)
-        log.info("%s of %s done", action, leg.key)
+        log.info("%s of %s done for the %s departure", action, leg.key, f"{leg.dep:%H%MZ}")
         p = track.plan(leg, a, now)
         if not p or p[0] != tracker.SEND or now < p[1]:
             return
     if track.deliver(leg, _sender(leg, a, track)):
         log.info("alert sent for %s", leg.key)
+    else:
+        log.info("no alert for %s: nothing flagged (alerts.send is not \"always\")", leg.key)
 
 
 def _sender(leg, a, track):
